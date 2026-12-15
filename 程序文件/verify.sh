@@ -19,7 +19,7 @@ if [ -x /usr/local/libexec/claude-guard ]; then IV="$(/usr/local/libexec/claude-
 FV="$(cat "$DIR/VERSION" 2>/dev/null)"
 P=$(pgrep -f "^/usr/local/libexec/claude-guard" | head -1)
 [ -n "$P" ] && ok "在运行（pid $P，启动于 $(ps -o lstart= -p $P | xargs)）" || bad "没在运行 → 重新双击「1 开始安装.command」"
-if cmp -s /usr/local/libexec/claude-guard "$DIR/build/claude-guard"; then ok "版本 $IV（和文件夹里的一致）"
+if [ "$IV" = "$FV" ]; then ok "版本 $IV（和文件夹里的一致）"
 else bad "已安装 $IV，文件夹里是 $FV → 重新双击「1 开始安装.command」更新"; fi
 [ -n "$NODE" ] && info "指定节点：$NODE（$LOC）"
 if [ "$PAUSED" = "True" ]; then info "保护已暂停（不关 Claude、不拦截）→ 回来后双击「恢复保护.command」"

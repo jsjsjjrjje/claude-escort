@@ -10,7 +10,7 @@ if [ ! -x /usr/local/libexec/claude-guard ]; then
 fi
 OLD="$(/usr/local/libexec/claude-guard --version 2>/dev/null)"; OLD="${OLD:-1.0.0 之前的旧版}"
 echo "更新：$OLD → $NEW（节点、国家、模式等设置不变）"
-if cmp -s /usr/local/libexec/claude-guard build/claude-guard; then
+if [ "$OLD" = "$NEW" ]; then
   echo "已经是最新版。"
   rd "仍要重新装一遍吗？[y/N] " A; [ "$A" = "y" ] || [ "$A" = "Y" ] || exit 0
 fi

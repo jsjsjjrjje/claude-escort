@@ -12,13 +12,11 @@ U="${SUDO_USER:-$(stat -f %Su /dev/console)}"
 UHOME="$(dscl . -read "/Users/$U" NFSHomeDirectory | awk '{print $2}')"
 UUID_="$(id -u "$U")"
 
-# 1. 程序：没有或和本机芯片不符就现场编译
-if [ ! -x "$DIR/build/claude-guard" ] || ! file "$DIR/build/claude-guard" | grep -q "$(uname -m)"; then
-  echo "编译中……"
-  sudo -u "$U" mkdir -p "$DIR/build"
-  sudo -u "$U" swiftc -O -swift-version 5 -o "$DIR/build/claude-guard" "$DIR/main.swift" 2>&1 | grep -E "error" || true
-  [ -x "$DIR/build/claude-guard" ] || { echo "编译失败：请先运行 xcode-select --install 安装命令行工具"; exit 1; }
-fi
+# 1. 用源代码现场编译（不附带编译好的程序：以管理员身份运行的，就是文件夹里这份公开的源代码）
+echo "用源代码编译保护程序（约半分钟）……"
+rm -f "$DIR/build/claude-guard"
+sudo -u "$U" bash "$DIR/build.sh" >/dev/null || { echo "编译失败。如果提示缺少工具，请先在终端运行 xcode-select --install"; exit 1; }
+[ -x "$DIR/build/claude-guard" ] || { echo "编译失败"; exit 1; }
 
 # 2. 配置：旧设置全部保留；新版本新增的设置项用默认值；Claude 的域名、网段、程序位置按新版清单更新
 python3 - "$DIR" "$CONF" "$UHOME" "$UUID_" <<'PY'

@@ -15,6 +15,8 @@ Claude 没从你选的国家出去时，关掉 Claude、挡住直连，避免暴
 能防：断网、Clash 重启、TUN 掉线、规则或节点不对导致的暴露。
 防不了：节点 IP 本身不干净、机场或订阅的问题、付款卡/手机号等账号信号。
 在 Claude 不支持的地区使用本身违反条款，不保证不封号，风险自负。
+
+!! Clash 必须开「TUN 模式」，代理模式选「规则」（不是全局、不是只开系统代理）。
 =====================================================================
 TXT
 
@@ -64,7 +66,7 @@ else
   fi
 fi
 
-# 2) Clash：没有任何 Clash 客户端就自动下载安装 Clash Verge Rev（免费开源）
+# 2) Clash：没有就列出官方下载地址，让你自己下载（不自动下载，免得下到被篡改的安装包）
 clash_found() {
   [ -n "$CG_SIM_NO_CLASH" ] && return 1
   for a in "Clash Verge" "Mihomo Party" "ClashX Meta" "ClashX Pro" "ClashX" "FlClash" "Clash Nyanpasu"; do
@@ -74,35 +76,19 @@ clash_found() {
 if clash_found; then
   echo "   ✅ 已安装 Clash 客户端"
 else
-  echo "   ·  没找到 Clash（Shadowrocket 等不行）。"
-  rd "      自动下载安装 Clash Verge Rev？[Y/n] " A
-  if [ "$A" = "n" ] || [ "$A" = "N" ]; then echo "      已跳过。装好 Clash 后重新双击本文件。"; rd "按回车关闭" _; exit 0; fi
   PAT="aarch64"; [ "$ARCH" = "arm64" ] || PAT="x64"
-  URL="$(curl -s -m 15 https://api.github.com/repos/clash-verge-rev/clash-verge-rev/releases/latest | /usr/bin/python3 -c "import sys,json;print(next((a['browser_download_url'] for a in json.load(sys.stdin).get('assets',[]) if a['name'].endswith('_$PAT.dmg')),''))" 2>/dev/null)"
-  if [ -z "$URL" ]; then
-    echo "      ❌ 连不上 GitHub。请手动下载："
-    echo "         https://github.com/clash-verge-rev/clash-verge-rev/releases  （选 ${PAT}.dmg）"
-    rd "      装好后按回车继续（输入 q 退出）：" A; [ "$A" = "q" ] && exit 0
-  elif [ -n "$CG_SIM_NO_CLASH" ]; then
-    echo "      （模拟：此处会下载 $URL 并装到「应用程序」）"
-  else
-    TMPD="$(mktemp -d)"; echo "      下载中：${URL##*/}"
-    if curl -L --fail -# -o "$TMPD/cv.dmg" "$URL"; then
-      MP="$(hdiutil attach -nobrowse -readonly "$TMPD/cv.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)"
-      cp -R "$MP/Clash Verge.app" /Applications/ 2>/dev/null || sudo cp -R "$MP/Clash Verge.app" /Applications/
-      hdiutil detach -quiet "$MP"; rm -rf "$TMPD"
-      echo "   ✅ Clash Verge Rev 已安装并打开"
-      open -a "Clash Verge"
-    else
-      echo "      ❌ 下载失败。请手动下载：https://github.com/clash-verge-rev/clash-verge-rev/releases"
-    fi
-  fi
-  cat <<'TXT'
+  cat <<TXT
+   ·  没找到 Clash（Shadowrocket 等不行）。推荐免费开源的 Clash Verge Rev，请自己从官方地址下载：
 
-      在 Clash Verge 里做 3 件事：
+      https://github.com/clash-verge-rev/clash-verge-rev/releases/latest
+
+      在 Assets 里下载名字以 _${PAT}.dmg 结尾的那个（你的 Mac 是${CHIP}），
+      打开后把 Clash Verge 拖进「应用程序」。只从这个地址下载，别用网盘或别人转发的安装包。
+
+      装好后在 Clash Verge 里做 3 件事：
         1. 订阅 → 粘贴机场的 Clash 订阅链接 → 导入，点一下让它生效
         2. 设置 → 安装「服务模式」
-        3. 设置 → 打开「TUN 模式」
+        3. 设置 → 打开「TUN 模式」，首页的代理模式选「规则」
 TXT
   rd "      做完后按回车继续（输入 q 退出）：" A; [ "$A" = "q" ] && exit 0
 fi

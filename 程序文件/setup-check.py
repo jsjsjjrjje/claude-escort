@@ -472,7 +472,7 @@ elif others and not clash_apps:
     bad(f"你用的是 {names}，本程序只支持 Clash 系的代理软件（推荐 Clash Verge Rev）",
         f"原因：保护程序要随时读取代理软件的“模式、规则、当前节点”，才能确认 Claude 走的是哪个节点。{names} 没有提供这种接口，\n"
         "程序没法确认，只能一律当作“不安全”把 Claude 关掉，所以装了也没法用\n"
-        "办法：重新双击「1 开始安装.command」，它会自动下载安装 Clash Verge Rev；再导入同一个机场订阅（机场后台一般都有“Clash 订阅链接”）\n"
+        "办法：从官方地址下载 Clash Verge Rev：https://github.com/clash-verge-rev/clash-verge-rev/releases/latest ；再导入同一个机场订阅（机场后台一般都有“Clash 订阅链接”）\n"
         f"用 Clash Verge Rev 时把 {names} 退出，两个同时接管网络会冲突",
         f"我现在用 {names}，请帮我改用 Clash Verge Rev：怎么导入我机场的 Clash 订阅链接；需要输密码和在界面上点的步骤让我自己来。")
     print("\n换好之后再运行本向导。"); finish_ai_only(); sys.exit(1)
@@ -486,7 +486,7 @@ elif clash_apps:
     print("\n处理好之后再运行本向导。"); finish_ai_only(); sys.exit(1)
 else:
     bad("这台电脑上没有找到 Clash 代理软件",
-        "重新双击「1 开始安装.command」，它会自动下载安装 Clash Verge Rev\n"
+        "从官方地址下载 Clash Verge Rev：https://github.com/clash-verge-rev/clash-verge-rev/releases/latest （别用网盘或别人转发的安装包）\n"
         "装好后：打开它 → 订阅 → 粘贴你机场的 Clash 订阅链接导入 → 设置里安装“服务模式”、打开“TUN 模式”",
         "帮我在 Clash Verge Rev 里导入机场订阅、安装服务模式、打开 TUN 模式（需要输密码和点界面的步骤告诉我，我自己来）。")
     print("\n装好之后再运行本向导。"); finish_ai_only(); sys.exit(1)
@@ -543,6 +543,24 @@ elif mode == "direct":
         "把 Clash Verge Rev 的代理模式切到“规则”（rule）。")
 else:
     bad(f"读不到代理模式（{mode or '空'}）", "确认 Clash 在运行")
+
+# 没用「TUN + 规则」时醒目提示：新手最常见的是只开系统代理，或者开着全局模式
+_red = (lambda t: f"\033[1;31m{t}\033[0m") if sys.stdout.isatty() else (lambda t: t)
+if not tun_on or mode != "rule":
+    _bar = _red("!" * 60)
+    print(); print(_bar)
+    print(_red("  ❌ 必须用「TUN 模式」+「规则模式」") if (not tun_on or mode not in ("rule", "global")) else _red("  ⚠️  强烈建议改用「TUN 模式」+「规则模式」"))
+    if not tun_on:
+        print(_red("     · TUN 没开：只开系统代理时，Claude Code 等程序不走代理，会直接用真实 IP 连 Anthropic"))
+        print(_red("       → Clash Verge → 设置 → 打开「TUN 模式」（会要密码；先装好「服务模式」）"))
+    if mode == "global":
+        print(_red("     · 现在是全局模式：国内网站和 App 也全部绕到国外，慢、费流量；切一下全局节点 Claude 就跟着换国家"))
+        print(_red("       → Clash Verge 首页（或菜单栏图标）把代理模式切到「规则」"))
+    elif mode != "rule":
+        print(_red("     · 现在不是规则模式：Claude 不会走代理"))
+        print(_red("       → Clash Verge 首页（或菜单栏图标）把代理模式切到「规则」"))
+    print(_red("     TUN + 规则：代理可以 24 小时开着，国内照常直连，只有 Claude 走你选的节点。"))
+    print(_bar); print()
 
 # ---------- 4. Claude 规则 ----------
 print("3. Claude 分流规则")

@@ -10,7 +10,7 @@ import Network
 
 // MARK: - 配置
 
-let appVersion = "1.2.3"   // 和「程序文件/VERSION」保持一致
+let appVersion = "1.2.4"   // 和「程序文件/VERSION」保持一致
 
 struct Config: Codable {
     var dryRun: Bool                 // true = 只记录和提醒，不结束进程
