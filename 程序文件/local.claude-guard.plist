@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.claude-guard</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/libexec/claude-guard</string>
+    <string>/Library/Application Support/ClaudeGuard/config.json</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>LowPriorityIO</key><true/>
+  <key>StandardErrorPath</key><string>/Library/Logs/ClaudeGuard/stderr.log</string>
+</dict>
+</plist>

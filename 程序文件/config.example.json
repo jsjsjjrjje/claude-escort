@@ -1,0 +1,49 @@
+{
+  "dryRun": true,
+  "expectedNode": "{{NODE}}",
+  "expectedLoc": "{{LOC}}",
+  "allowedIPs": [],
+  "tunAddress": "auto",
+  "mihomoSocket": "auto",
+  "mihomoSecret": "auto",
+  "userUID": {{UID}},
+  "claudePathPrefixes": [
+    "/Applications/Claude.app/",
+    "{{HOME}}/.local/share/claude/versions/",
+    "{{HOME}}/Library/Application Support/Claude/claude-code",
+    "{{HOME}}/Applications/Claude Code URL Handler.app/"
+  ],
+  "excludeSubstrings": [
+    "/Squirrel.framework/"
+  ],
+  "procIntervalMs": 500,
+  "clashIntervalSec": 5,
+  "rulesIntervalSec": 10,
+  "exitIntervalSec": 120,
+  "logPath": "/Library/Logs/ClaudeGuard/guard.log",
+  "paused": false,
+  "firewall": true,
+  "blockCIDRs": [
+    "160.79.104.0/21",
+    "2607:6bc0::/32"
+  ],
+  "blockDomains": [
+    "claude.ai",
+    "claude.com",
+    "anthropic.com",
+    "api.anthropic.com",
+    "assets-proxy.anthropic.com",
+    "s-cdn.anthropic.com",
+    "bridge.claudeusercontent.com",
+    "claudeusercontent.com",
+    "claudemcpcontent.com",
+    "claudemcpclient.com",
+    "http-intake.logs.us5.datadoghq.com",
+    "browser-intake-us5-datadoghq.com",
+    "clau.de",
+    "claudestudio.com"
+  ],
+  "notReadyProcIntervalMs": 100,
+  "statePath": "/Library/Application Support/ClaudeGuard",
+  "blockLogPath": "{{HOME}}/Library/Logs/Claude/Claude 拦截记录/拦截记录.log"
+}

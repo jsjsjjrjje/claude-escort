@@ -1,0 +1,211 @@
+{
+  "说明": "Claude 会连的全部地址和 Claude 的程序位置。只改这一个文件：安装时会自动写进保护程序的配置，向导检查和生成给 AI 的规则也都读它。claudeArgSubstrings 用来认出 npm/pnpm/bun 装的 Claude Code（进程是 node，看命令行参数）。",
+  "updated": "2026-12-15",
+  "anthropicDomains": [
+    "anthropic.com",
+    "claude.ai",
+    "claude.com",
+    "claudeusercontent.com",
+    "claudemcpcontent.com",
+    "claudemcpclient.com",
+    "clau.de",
+    "claudestudio.com"
+  ],
+  "claudeThirdParty": [
+    {
+      "type": "DOMAIN",
+      "domain": "http-intake.logs.us5.datadoghq.com",
+      "what": "Claude Code 遥测",
+      "firewall": true
+    },
+    {
+      "type": "DOMAIN-SUFFIX",
+      "domain": "browser-intake-us5-datadoghq.com",
+      "what": "Claude App 遥测",
+      "firewall": true
+    },
+    {
+      "type": "DOMAIN",
+      "domain": "servd-anthropic-website.b-cdn.net",
+      "what": "官网图片 CDN",
+      "firewall": false
+    }
+  ],
+  "sharedThirdParty": [
+    {
+      "type": "DOMAIN-SUFFIX",
+      "domain": "hcaptcha.com",
+      "what": "登录验证码"
+    },
+    {
+      "type": "DOMAIN",
+      "domain": "challenges.cloudflare.com",
+      "what": "人机验证"
+    },
+    {
+      "type": "DOMAIN-SUFFIX",
+      "domain": "stripe.com",
+      "what": "付款"
+    },
+    {
+      "type": "DOMAIN-SUFFIX",
+      "domain": "stripe.network",
+      "what": "付款"
+    }
+  ],
+  "firewallExtraHosts": [
+    "api.anthropic.com",
+    "console.anthropic.com",
+    "statsig.anthropic.com",
+    "assets-proxy.anthropic.com",
+    "s-cdn.anthropic.com",
+    "platform.claude.com",
+    "bridge.claudeusercontent.com"
+  ],
+  "cidrs": [
+    {
+      "type": "IP-CIDR",
+      "cidr": "160.79.104.0/21"
+    },
+    {
+      "type": "IP-CIDR6",
+      "cidr": "2607:6bc0::/32"
+    }
+  ],
+  "testHosts": [
+    [
+      "claude.ai",
+      "Claude 网页/App",
+      true
+    ],
+    [
+      "api.anthropic.com",
+      "Claude Code 和 API",
+      true
+    ],
+    [
+      "statsig.anthropic.com",
+      "功能开关",
+      true
+    ],
+    [
+      "claude.com",
+      "官网/登录",
+      true
+    ],
+    [
+      "platform.claude.com",
+      "开发者平台",
+      true
+    ],
+    [
+      "claudeusercontent.com",
+      "文件/预览",
+      true
+    ],
+    [
+      "claudemcpcontent.com",
+      "MCP 内容",
+      true
+    ],
+    [
+      "claudemcpclient.com",
+      "MCP 连接",
+      true
+    ],
+    [
+      "clau.de",
+      "短链接",
+      true
+    ],
+    [
+      "claudestudio.com",
+      "Claude Studio",
+      true
+    ],
+    [
+      "http-intake.logs.us5.datadoghq.com",
+      "Claude Code 遥测",
+      true
+    ],
+    [
+      "browser-intake-us5-datadoghq.com",
+      "Claude App 遥测",
+      true
+    ],
+    [
+      "servd-anthropic-website.b-cdn.net",
+      "官网图片 CDN",
+      true
+    ],
+    [
+      "js.hcaptcha.com",
+      "登录验证码",
+      false
+    ],
+    [
+      "challenges.cloudflare.com",
+      "人机验证",
+      false
+    ],
+    [
+      "js.stripe.com",
+      "付款",
+      false
+    ],
+    [
+      "m.stripe.network",
+      "付款",
+      false
+    ]
+  ],
+  "claudePaths": [
+    {
+      "what": "Claude 桌面 App",
+      "prefix": "/Applications/Claude.app/"
+    },
+    {
+      "what": "Claude 桌面 App（装在用户自己的应用程序文件夹）",
+      "prefix": "{{HOME}}/Applications/Claude.app/"
+    },
+    {
+      "what": "Claude Code（官方安装）",
+      "prefix": "{{HOME}}/.local/share/claude/versions/"
+    },
+    {
+      "what": "Claude App 内置的 Claude Code",
+      "prefix": "{{HOME}}/Library/Application Support/Claude/claude-code"
+    },
+    {
+      "what": "Claude Code 链接处理",
+      "prefix": "{{HOME}}/Applications/Claude Code URL Handler.app/"
+    },
+    {
+      "what": "Claude Code（Homebrew，苹果芯片）",
+      "prefix": "/opt/homebrew/Caskroom/claude-code/"
+    },
+    {
+      "what": "Claude Code（Homebrew，Intel）",
+      "prefix": "/usr/local/Caskroom/claude-code/"
+    },
+    {
+      "what": "VS Code 的 Claude Code 插件",
+      "prefix": "{{HOME}}/.vscode/extensions/anthropic.claude-code-"
+    },
+    {
+      "what": "VS Code Insiders 的 Claude Code 插件",
+      "prefix": "{{HOME}}/.vscode-insiders/extensions/anthropic.claude-code-"
+    },
+    {
+      "what": "Cursor 的 Claude Code 插件",
+      "prefix": "{{HOME}}/.cursor/extensions/anthropic.claude-code-"
+    },
+    {
+      "what": "Windsurf 的 Claude Code 插件",
+      "prefix": "{{HOME}}/.windsurf/extensions/anthropic.claude-code-"
+    }
+  ],
+  "claudeArgSubstrings": [
+    "@anthropic-ai/claude-code"
+  ]
+}
