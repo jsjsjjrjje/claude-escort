@@ -1480,6 +1480,8 @@ if args.contains("--test-strict") {   // 自测（需要 sudo）：临时切到�
     let sf = (try? String(contentsOfFile: stateDir() + "/status.txt", encoding: .utf8)) ?? ""
     let st = sf.split(separator: "\t").dropFirst().first.map(String.init) ?? ""
     if st == "paused" { print("保护已暂停，防火墙规则已移除，没法自测。恢复保护后再试。"); exit(1) }
+    // 自测要以管理员身份连 claude.ai（管理员不受防火墙限制），只在已就绪（规则、节点、出口都对）时做，免得测试请求走错节点或直连
+    if st != "ready" { print("保护现在不是“已就绪”，为了不让测试请求用真实 IP 或别国 IP 连 Claude，先不自测。双击「检查状态.command」看原因，改好后再试。"); exit(1) }
     // 告诉正在运行的保护程序：接下来 30 秒是自测，拦截不写记录、不弹通知，也别去“修正”防火墙规则
     let marker = stateDir() + "/testing-strict"
     FileManager.default.createFile(atPath: marker, contents: Data())

@@ -714,12 +714,30 @@ if cc_list:
 # ---------- 5. 实测出口 ----------
 print("4. 实测出口（经 Clash，不直连）")
 ip1 = loc1 = None
+# 只有确定这次测试请求会走目标国家的节点才测：规则没配好时去测，请求会用真实 IP 或别国 IP 连到 Anthropic
+def _to_country(fin, sure=True): return sure and fin not in ("DIRECT", "REJECT") and country_of(fin)
+if mode == "global":
+    safe_dom = safe_ip = bool(global_node) and node_country(global_node) == cc
+elif mode == "rule":
+    _ca = next((x for x in hosts_result if x[0] == "claude.ai"), None)
+    safe_dom = bool(_ca) and _to_country(_ca[5], _ca[6])
+    _ipr = first.get("IP 段 160.79.104.0/21")
+    safe_ip = _ipr is not None and _to_country(final_of(_ipr))
+else:
+    safe_dom = safe_ip = False
 if not tun_on:
     info("TUN 没开，跳过实测（避免直连暴露 IP）")
+elif not (safe_dom or safe_ip):
+    info(f"Claude 的规则还没确定指向{cname}节点，跳过实测（测试请求也会被 Anthropic 看到 IP）。按上面改好后重新检测")
 else:
-    ip1, loc1 = trace()
-    ip2, loc2 = trace("160.79.104.10")
-    for label, ip, loc in [("按域名访问（Claude 正常使用）", ip1, loc1), ("按 IP 访问（DNS 有缓存的程序）", ip2, loc2)]:
+    tests = []
+    if safe_dom:
+        ip1, loc1 = trace(); tests.append(("按域名访问（Claude 正常使用）", ip1, loc1))
+    else: info(f"按域名访问：claude.ai 的规则还没确定指向{cname}节点，跳过")
+    if safe_ip:
+        ip2, loc2 = trace("160.79.104.10"); tests.append(("按 IP 访问（DNS 有缓存的程序）", ip2, loc2))
+    else: info(f"按 IP 访问：Anthropic IP 段的规则还没指向{cname}节点，跳过")
+    for label, ip, loc in tests:
         if not ip: bad(f"{label}：请求失败", "检查节点是否可用")
         elif loc == cc: ok(f"{label}：{ip}（{cname}）")
         else:
