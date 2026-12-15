@@ -2,6 +2,8 @@
 
 帮你降低 Claude 账号因网络问题被封的风险。
 
+本项目针对的是：断网重连、VPN（Clash）异常关闭或重启、节点走错时，Claude 用你的真实 IP 或错误国家的 IP 连上 Anthropic，从而导致封号。
+
 **只让 Claude 走你指定国家的节点，国内网站和其他app照常直连，不多耗流量。**
 
 **适合谁**：用自己的 Claude 账号（不是中转站）、在 Mac 上用 Claude 网页版 / App / Claude Code 的人，不懂网络设置也能用。
