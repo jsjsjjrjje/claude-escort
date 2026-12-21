@@ -13,11 +13,14 @@ Claude 保护 · 设置向导（不需要密码，不改任何东西）
 用法：
   python3 setup-check.py                 用 config.json 里的国家；没有就问你
   python3 setup-check.py --country KR    指定你选的国家（两位代码）
-  python3 setup-check.py --purity IP     只查出口 IP 的纯净度（「2 检查当前连接纯净度.command」用）
+  python3 setup-check.py --purity IP [节点名]   只查出口 IP 的纯净度（「2 检查当前连接纯净度.command」用；给了节点名就核对“家宽”）
+  python3 setup-check.py --audit [--country KR] [--limit N]   检查订阅靠不靠谱：每个节点的名字和实际出口对不对（「3 检查订阅靠不靠谱.command」用）
 """
-import json, os, re, subprocess, sys, pwd, urllib.parse
+import json, os, re, subprocess, sys, time, pwd, urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE); sys.dont_write_bytecode = True   # 不在程序文件夹里留 __pycache__
+import audit        # 检查订阅 + “名字写家宽”的判断；导入时不执行任何东西
 UID = os.getuid()
 HOME = pwd.getpwuid(UID).pw_dir
 VERGE = os.environ.get("CG_VERGE") or f"{HOME}/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
@@ -111,36 +114,39 @@ def _yaml_top(text, key):
     return re.sub(r"\s+#.*$", "", m.group(1)).strip().strip("'\"")
 
 def clash_candidates():
+    """每个 Clash 客户端：它的配置文件、常见接口位置。某个软件的密钥只发给它自己的接口，不拿去别的接口挨个试"""
     if SIM: return [{"sock": SIM_SOCK or "", "secret": "", "from": "模拟"}]
-    files = [f"{VERGE}/clash-verge.yaml", f"{VERGE}/config.yaml",
-             f"{HOME}/Library/Application Support/mihomo-party/work/config.yaml",
-             f"{HOME}/Library/Application Support/io.github.clash-nyanpasu/clash-config.yaml",
-             f"{HOME}/Library/Application Support/com.follow.clash/config.yaml",
-             f"{HOME}/.config/clash.meta/config.yaml", f"{HOME}/.config/mihomo/config.yaml", f"{HOME}/.config/clash/config.yaml"]
-    out, secrets = [], []
-    for fp in files:
-        try: text = open(fp, encoding="utf-8").read()
-        except Exception: continue
-        sec = _yaml_top(text, "secret") or ""
-        if sec not in secrets: secrets.append(sec)
-        u = _yaml_top(text, "external-controller-unix")
-        if u: out.append({"sock": u if u.startswith("/") else os.path.join(os.path.dirname(fp), u), "secret": sec, "from": fp})
-        t = _yaml_top(text, "external-controller")
-        if t and ":" in t and t.rsplit(":", 1)[1].isdigit():
-            h, p = t.rsplit(":", 1); h = h.strip("[]")
-            if h in ("", "0.0.0.0", "localhost", "::"): h = "127.0.0.1"
-            if ":" not in h: out.append({"host": h, "port": int(p), "secret": sec, "from": fp})
-    for x in ("set-your-secret", ""):
-        if x not in secrets: secrets.append(x)
-    for p in [f"/var/run/clash-verge-service/users/{UID}/verge-mihomo.sock", "/tmp/verge/verge-mihomo.sock", "/tmp/verge-mihomo.sock",
-              "/var/tmp/verge/verge-mihomo.sock", f"{HOME}/Library/Application Support/mihomo-party/mihomo-party.sock"]:
-        out.append({"sock": p, "secret": secrets[0], "from": "常见位置"})
-    for port in (9090, 9097, 9091):
-        out.append({"host": "127.0.0.1", "port": port, "secret": secrets[0], "from": "常见端口"})
+    clients = [
+        ([f"{VERGE}/clash-verge.yaml", f"{VERGE}/config.yaml"],
+         [f"/var/run/clash-verge-service/users/{UID}/verge-mihomo.sock", "/tmp/verge/verge-mihomo.sock", "/tmp/verge-mihomo.sock", "/var/tmp/verge/verge-mihomo.sock"]),
+        ([f"{HOME}/Library/Application Support/mihomo-party/work/config.yaml"], [f"{HOME}/Library/Application Support/mihomo-party/mihomo-party.sock"]),
+        ([f"{HOME}/Library/Application Support/io.github.clash-nyanpasu/clash-config.yaml"], []),
+        ([f"{HOME}/Library/Application Support/com.follow.clash/config.yaml"], []),
+        ([f"{HOME}/.config/clash.meta/config.yaml", f"{HOME}/.config/mihomo/config.yaml", f"{HOME}/.config/clash/config.yaml"], []),
+    ]
+    defaults = ["set-your-secret", ""]   # 客户端公开的默认密钥，不算机密
     full = []
-    for c in out:                      # 每个接口：配置里的密钥优先，再试其他密钥
-        for sec in [c["secret"]] + [x for x in secrets if x != c["secret"]]:
-            full.append(dict(c, secret=sec))
+    for files, socks in clients:
+        secrets, mine = [], []
+        for fp in files:
+            try: text = open(fp, encoding="utf-8").read()
+            except Exception: continue
+            sec = _yaml_top(text, "secret") or ""
+            if sec not in secrets: secrets.append(sec)
+            u = _yaml_top(text, "external-controller-unix")
+            if u: mine.append({"sock": u if u.startswith("/") else os.path.join(os.path.dirname(fp), u), "secret": sec, "from": fp})
+            t = _yaml_top(text, "external-controller")
+            if t and ":" in t and t.rsplit(":", 1)[1].isdigit():
+                h, p = t.rsplit(":", 1); h = h.strip("[]")
+                if h in ("", "0.0.0.0", "localhost", "::"): h = "127.0.0.1"
+                if ":" not in h: mine.append({"host": h, "port": int(p), "secret": sec, "from": fp})
+        secrets += [d for d in defaults if d not in secrets]
+        mine += [{"sock": p, "secret": secrets[0], "from": "常见位置"} for p in socks]
+        for c in mine:                     # 它自己配置里的密钥优先，再试它的其他密钥和默认密钥
+            for sec in [c["secret"]] + [x for x in secrets if x != c["secret"]]:
+                full.append(dict(c, secret=sec))
+    for port in (9090, 9097, 9091):        # 常见端口：不知道是哪个软件的，只试默认密钥
+        for sec in defaults: full.append({"host": "127.0.0.1", "port": port, "secret": sec, "from": "常见端口"})
     return full
 
 def _curl(ep, path, timeout):
@@ -180,9 +186,15 @@ def api(path, timeout=4):
         return None
 
 
-def trace(resolve_ip=None):
+def live_rules():
+    """Clash 当前生效的规则（去掉在 Clash 里被临时停用的）"""
+    return [r for r in (api("/rules", 8) or {}).get("rules") or [] if not (r.get("extra") or {}).get("disabled")]
+
+def trace(resolve_ip=None, retry=False):
     if SIM:
-        ip, loc = (os.environ.get("CG_FAKE_TRACE_IP" if resolve_ip else "CG_FAKE_TRACE", "") + ",").split(",")[:2]
+        env = "CG_FAKE_TRACE_IP" if resolve_ip else "CG_FAKE_TRACE"
+        if retry and os.environ.get(env + "_RETRY"): env += "_RETRY"      # 模拟“第二次测对了”
+        ip, loc = (os.environ.get(env, "") + ",").split(",")[:2]
         return ip or None, loc or None
     cmd = ["curl", "-s", "-m", "10"]
     if resolve_ip: cmd += ["--resolve", f"claude.ai:443:{resolve_ip}"]
@@ -190,18 +202,30 @@ def trace(resolve_ip=None):
     d = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
     return d.get("ip"), d.get("loc")
 
-def purity(ip):
+def _get_json(env, cmd):
+    raw = os.environ.get(env, "") if SIM else subprocess.run(cmd, capture_output=True, text=True).stdout
+    try: return json.loads(raw)
+    except Exception: return None
+
+def ipapi_raw(ip):
+    """ip-api.com 的结果（没查到返回 None）。请求里只有这个 IP；模拟模式读 CG_FAKE_IPINFO"""
+    a = _get_json("CG_FAKE_IPINFO", ["curl", "-s", "-m", "10", f"http://ip-api.com/json/{ip}?fields=status,country,countryCode,city,isp,org,as,mobile,proxy,hosting"])
+    return a if isinstance(a, dict) and a.get("status") == "success" else None
+
+def proxycheck_raw(ip):
+    """proxycheck.io 对这个 IP 的结果（没查到返回 None）。模拟模式读 CG_FAKE_PROXYCHECK"""
+    p = _get_json("CG_FAKE_PROXYCHECK", ["curl", "-s", "-m", "10", f"https://proxycheck.io/v2/{ip}?vpn=1&asn=1&risk=1"])
+    return p.get(ip) if isinstance(p, dict) and p.get("status") in ("ok", "warning") and isinstance(p.get(ip), dict) else None
+
+def lookup_ip(ip):
+    """(ip-api 结果, proxycheck 结果)，查不到的是 None。purity、安装向导的节点体检共用"""
+    return ipapi_raw(ip), proxycheck_raw(ip)
+
+def purity(ip, node=None):
     """「2 检查当前连接纯净度.command」用：查出口 IP 的类型、代理标记、风险分，以及 Anthropic 会不会拒绝它。
     IP 信息查 ip-api.com 和 proxycheck.io（请求里只有节点的出口 IP）；Anthropic 那一项经 Clash 发出，
     调用方必须先确认保护程序判断为“已就绪”（Claude 的规则全部指向正确节点）"""
-    def get(env, cmd):
-        raw = os.environ.get(env, "") if SIM else subprocess.run(cmd, capture_output=True, text=True).stdout
-        try: return json.loads(raw)
-        except Exception: return None
-    a = get("CG_FAKE_IPINFO", ["curl", "-s", "-m", "10", f"http://ip-api.com/json/{ip}?fields=status,country,countryCode,city,isp,org,as,mobile,proxy,hosting"])
-    if a and a.get("status") != "success": a = None
-    p = get("CG_FAKE_PROXYCHECK", ["curl", "-s", "-m", "10", f"https://proxycheck.io/v2/{ip}?vpn=1&asn=1&risk=1"])
-    p = (p or {}).get(ip) if isinstance(p, dict) and p.get("status") in ("ok", "warning") else None
+    a, p = lookup_ip(ip)
     if SIM: code = os.environ.get("CG_FAKE_API", "401")
     else:
         code = subprocess.run(["curl", "-s", "-o", "/dev/null", "-m", "15", "-w", "%{http_code}", "-H", "content-type: application/json",
@@ -229,11 +253,14 @@ def purity(ip):
     if a or p: print("  代理标记：" + ("被 " + "、".join(flagged) + " 标成代理/VPN" if flagged else "没有"))
     risk = (p or {}).get("risk")
     if risk is not None: print(f"  风险分：{risk}（0～100，越低越好；来自 proxycheck）")
-    api = {"400": "没有拒绝", "401": "没有拒绝", "403": "拒绝了（地区不支持或被拉黑）"}.get(code, f"没测成（返回 {code or '无响应'}）")
+    api_known = code in ("400", "401", "403")
+    api = {"400": "没有拒绝", "401": "没有拒绝", "403": "拒绝了（地区不支持或被拉黑）"}.get(code, f"没测成（{'返回 ' + code if code and code != '000' else '没有响应'}）")
     print(f"  Anthropic：{api}")
 
     if code == "403": severe.append("Anthropic 拒绝了这个 IP，Claude 用不了")
     if hosting: severe.append("是机房 IP，很多人共用，最容易被风控")
+    if hosting and node and audit.resident_kind(node) == "res":
+        severe.append(f"节点「{node}」名字写着家宽/住宅，实测却是机房：名字和实际不符")
     if flagged: severe.append("被公开 IP 库标成了代理/VPN")
     if isinstance(risk, int) and risk >= 67: severe.append(f"风险分 {risk}，很高")
     elif isinstance(risk, int) and risk >= 34: mild.append(f"风险分 {risk}，中等")
@@ -247,15 +274,19 @@ def purity(ip):
         print(red("  强烈建议换掉：双击「切换节点.command」，换一个家宽节点后再检查一次。"))
         print(bar)
     elif not a and not p:
-        print("  ⚠️  IP 信息没查到（可能是网络问题），过一会儿再试。")
+        print("  ⚠️  无法判断：IP 信息没查到（可能是网络问题），过一会儿再试。")
     elif mild:
         print("  ⚠️  一般：" + "；".join(mild) + "。能用，但有更干净的节点的话可以换。")
+    elif not api_known:
+        print("  ⚠️  无法完全判断：IP 信息看着没问题，但 Anthropic 那一项没测成，不知道它会不会拒绝。过一会儿再试。")
     else:
-        print(grn("  ✅ 比较干净：不是机房 IP，没被标成代理，Anthropic 也没拒绝。"))
+        only = "" if (a and p) else f"（{'proxycheck' if a else 'ip-api'} 这次没查到，只依据另一家）"
+        print(grn(f"  ✅ 比较干净：不是机房 IP，没被标成代理，Anthropic 也没拒绝{only}。"))
     print("  查不到的：这个 IP 有多少人在共用、Anthropic 内部有没有标记过它。结果仅供参考。")
 
 if "--purity" in sys.argv:
-    purity(sys.argv[sys.argv.index("--purity") + 1]); sys.exit(0)
+    _pa = sys.argv[sys.argv.index("--purity") + 1:]
+    purity(_pa[0], _pa[1] if len(_pa) > 1 and not _pa[1].startswith("--") else None); sys.exit(0)
 
 def yaml_get(text, key):
     m = re.search(rf"^{re.escape(key)}:\s*(.+)$", text, re.M)
@@ -286,15 +317,31 @@ _AIRPORTS = {"US": ["LA", "LAX", "SJC", "SFO", "SEA", "NYC", "JFK", "ORD", "DFW"
              "JP": ["NRT", "HND", "KIX", "TYO", "OSA"], "KR": ["ICN", "SEL"], "HK": ["HKG"], "TW": ["TPE"], "SG": ["SIN"],
              "GB": ["LHR", "LON"], "DE": ["FRA"], "NL": ["AMS"], "FR": ["CDG", "PAR"], "AU": ["SYD", "MEL"], "CA": ["YVR", "YYZ"]}
 
-if "--detect-node" in sys.argv:
-    # 给安装脚本用：Clash 里 Claude 当前走的策略（规则模式看 claude.ai 的规则，全局模式看 GLOBAL）
+def claude_node_now():
+    """Clash 里 Claude 当前走的节点（规则模式看 claude.ai 的规则，全局模式看 GLOBAL；规则指向策略组就顺着找到具体节点）。
+    返回 (节点名, None)；读不到返回 (None, 原因)。--detect-node 和检查订阅共用"""
+    if not find_clash(): return None, "没连上 Clash（没开，或找不到它的控制接口）"
     c = api("/configs") or {}
     if (c.get("mode") or "").lower() == "global":
-        print(resolve_node("GLOBAL"))
+        node = resolve_node("GLOBAL")
     else:
-        # 规则可能指向策略组：一律顺着组找到具体节点（保护程序要拿具体节点比对，组里的节点会变）
-        for r in (api("/rules", 8) or {}).get("rules", []):
-            if "claude.ai" in (r.get("payload") or ""): print(resolve_node(r.get("proxy", ""))); break
+        node = None
+        for r in live_rules():
+            if "claude.ai" in (r.get("payload") or ""): node = resolve_node(r.get("proxy", "")); break
+        if node is None: return None, "Clash 里没有 claude.ai 的规则"
+    if not node: return None, "没读到节点名"
+    return node, None
+
+def claude_real_node():
+    """同上，但 DIRECT/REJECT 不算节点（检查订阅用）"""
+    n, why = claude_node_now()
+    if n and n.upper() in ("DIRECT", "REJECT"): return None, f"Claude 现在走的是 {n.upper()}（不是节点）"
+    return n, why
+
+if "--detect-node" in sys.argv:
+    # 给安装脚本用：Clash 里 Claude 当前走的策略
+    _n, _ = claude_node_now()
+    if _n: print(_n)
     sys.exit(0)
 
 def _has_cjk(t): return re.search(r"[一-鿿]", t) is not None
@@ -363,7 +410,7 @@ if "--list-nodes" in sys.argv:
     skip = {"Selector", "URLTest", "Fallback", "LoadBalance", "Relay", "Direct", "Reject", "Compatible", "Pass", "RejectDrop"}
     nodes = [n for n, v in px.items() if v.get("type") not in skip and node_country(n) == cc0]
     for i, n in enumerate(nodes, 1):
-        note = "家宽/住宅" if any(k in n for k in ["家宽", "住宅", "原生", "Residential", "ISP", "Home"]) else ""
+        note = {"res": "名字写着家宽/住宅", "native": "名字写着原生"}.get(audit.resident_kind(n), "")
         print(f"{i}\t{n}\t{note}")
     sys.exit(0)
 
@@ -373,11 +420,18 @@ if "--switch-rules" in sys.argv:
     rf = verge_rules_file()
     if not rf: print("NOFILE"); sys.exit(1)
     text = open(rf, encoding="utf-8").read()
+    # 只改 Claude 的规则：Anthropic/Claude 的域名、网段、程序，以及登录验证码、付款这些和 Claude 一起生成的规则。
+    # 别的规则哪怕也指向这个节点，也不动（那是你自己的安排）
+    claude_keys = ["claude", "anthropic"] + [d.lower() for d in ANTHROPIC_DOMAINS] + \
+                  [d.lower() for _, d, _ in CLAUDE_THIRD + SHARED_THIRD] + [c.split("/")[0].lower().rstrip(":0.") for _, c in ANTHROPIC_CIDRS]
+    def is_claude_rule(ln):
+        body = ln.lower().rsplit(",", 2)[0] if ln.rstrip().endswith((",no-resolve", ",no-resolve'", ',no-resolve"')) else ln.lower().rsplit(",", 1)[0]
+        return any(k in body for k in claude_keys)
     lines, out, inpre, n = text.split("\n"), [], False, 0
     for ln in lines:
         if re.match(r"^prepend\s*:", ln): inpre = True
-        elif re.match(r"^\S", ln): inpre = False
-        if inpre and not ln.lstrip().startswith("#"):
+        elif re.match(r"^[^\s#-]", ln): inpre = False     # 顶格写的“- 规则”也算 prepend 里的
+        if inpre and not ln.lstrip().startswith("#") and is_claude_rule(ln):
             for tail in ("'", '"', ""):
                 q = (lambda x: x.replace("'", "''")) if tail == "'" else (lambda x: x)   # 单引号里的 ' 写成 ''
                 for suf in (",no-resolve", ""):
@@ -409,6 +463,18 @@ def parse_country(text):
     if len(part) == 1: return part[0], ""
     if part: return None, "有多个匹配：" + "、".join(f"{c}={COUNTRY[c][0]}" for c in part[:8]) + "，请输入更完整的名字或两位代码"
     return None, f"找不到“{t}”，请换个说法（如 韩国 / Korea / KR）"
+
+if "--audit" in sys.argv:
+    _cfg_cc = None
+    try: _cfg_cc = json.load(open(os.path.join(HERE, "config.json"), encoding="utf-8")).get("expectedLoc")
+    except Exception: pass
+    sys.exit(audit.run(sys.argv, dict(
+        current=claude_real_node(), proxycheck=proxycheck_raw,
+        node_country=node_country, COUNTRY=COUNTRY, parse_country=parse_country, config_cc=_cfg_cc, apps=CLASH_APPS,
+        sources=[f"{VERGE}/clash-verge.yaml", f"{VERGE}/config.yaml",
+                 f"{HOME}/Library/Application Support/mihomo-party/work/config.yaml",
+                 f"{HOME}/Library/Application Support/io.github.clash-nyanpasu/clash-config.yaml",
+                 f"{HOME}/Library/Application Support/com.follow.clash/config.yaml"])))
 
 cc = None
 if "--country" in sys.argv:
@@ -564,7 +630,7 @@ if not tun_on or mode != "rule":
 
 # ---------- 4. Claude 规则 ----------
 print("3. Claude 分流规则")
-rules = (api("/rules", 8) or {}).get("rules", [])
+rules = live_rules()
 proxies = (api("/proxies", 8) or {}).get("proxies", {})
 GROUP_TYPES = {"Selector", "URLTest", "Fallback", "LoadBalance", "Relay"}
 AUTO_TYPES = {"URLTest", "Fallback", "LoadBalance"}
@@ -586,6 +652,17 @@ def maybe_has_claude(name):
             "global", "foreign", "overseas", "海外", "国外", "代理", "漏网", "智能", "人工")
     return any(k in n for k in keys) or re.search(r"(^|[^a-z])ai([^a-z]|$)", n) is not None
 
+def or_parts(pl): return [(a, b.strip()) for a, b in re.findall(r"\(\s*([A-Za-z0-9-]+)\s*,\s*([^,()]+)\)", pl)]
+def port_has(spec, port):
+    for part in re.split(r"[/,]", spec):
+        r = [int(x) for x in part.split("-") if x.strip().isdigit()]
+        if (len(r) == 1 and r[0] == port) or (len(r) == 2 and r[0] <= port <= r[1]): return True
+    return False
+def catch_all(t, pl):
+    """不看具体目标、会接住 Claude 几乎所有连接的规则：MATCH、整个 TCP、443 端口、0.0.0.0/0。和 main.swift 的 catchAllRule 一致"""
+    p = pl.strip().lower()
+    return t == "match" or (t == "network" and p == "tcp") or (t == "dstport" and port_has(p, 443)) or (t in ("ipcidr", "ipcidr6") and p.endswith("/0"))
+
 def route(host):
     """模拟 mihomo 首条命中：返回 (规则描述, 目标策略, 是否确定)"""
     for r in rules:
@@ -594,14 +671,66 @@ def route(host):
         if t in ("domain", "domainsuffix", "domainkeyword", "domainregex"):
             if dom_match(host, typ, pl): return f"{typ},{pl}", px, True
         elif t == "or":
-            for st, sv in re.findall(r"\(\s*([A-Za-z-]+)\s*,\s*([^,()]+)\)", pl):
-                if dom_match(host, st, sv): return f"OR 组合规则（{st},{sv.strip()}）", px, True
+            for st, sv in or_parts(pl):
+                if dom_match(host, st, sv): return f"OR 组合规则（{st},{sv}）", px, True
         elif t in ("ruleset", "geosite"):
             if maybe_has_claude(pl):
                 return f"{typ},{pl}（规则集，名字像 AI 分流，看不到内容，无法确认）", px, False
-        elif t == "match":
-            return "MATCH 兜底（没有专门规则）", px, True
+        elif catch_all(t, pl):
+            return "MATCH 兜底（没有专门规则）" if t == "match" else f"MATCH 兜底（{typ},{pl} 接住了全部连接）", px, True
     return "没有规则", "DIRECT", True
+
+import ipaddress
+def route_cidr(cidr, good):
+    """直接按 IP 连 Anthropic 某个网段时首条命中的规则：(描述, 策略, 种类) 种类 rule=专门规则 fallback=兜底 unsure=无法确认"""
+    tg = ipaddress.ip_network(cidr, strict=False)
+    for r in rules:
+        typ, pl, px = r.get("type", ""), r.get("payload", ""), r.get("proxy", "")
+        t = norm(typ)
+        nets = [pl] if t in ("ipcidr", "ipcidr6") else [v for st, v in or_parts(pl) if norm(st) in ("ipcidr", "ipcidr6")] if t == "or" else []
+        for n in nets:
+            try: rn = ipaddress.ip_network(n.strip(), strict=False)
+            except ValueError: continue
+            if rn.version != tg.version or not rn.overlaps(tg): continue
+            if rn.prefixlen <= tg.prefixlen: return f"{typ},{n.strip()}", px, "rule"
+            if not good(px): return f"{typ},{n.strip()}（只盖住一部分）", px, "rule"
+        if nets: continue
+        if catch_all(t, pl): return ("MATCH 兜底" if t == "match" else f"{typ},{pl}（接住全部连接）"), px, "fallback"
+        if t == "geoip" and pl.lower() not in ("cn", "lan", "private"): return f"{typ},{pl}（按国家分流，无法确认）", px, "unsure"
+        if t == "ruleset" and maybe_has_claude(pl): return f"{typ},{pl}（规则集，看不到内容）", px, "unsure"
+    return "没有规则", "DIRECT", "fallback"
+
+def proc_match(t, pl, path):
+    name = os.path.basename(path)
+    try:
+        if t in ("process", "processname"): return pl.lower() == name.lower()
+        if t == "processpath": return pl.lower() == path.lower()
+        if t == "processnameregex": return re.search(pl, name, re.I) is not None
+        if t == "processpathregex": return re.search(pl, path, re.I) is not None
+    except re.error: return False
+    return False
+def sample_path(prefix):
+    """每个 Claude 程序位置造一个示例程序路径。和 main.swift 的 sampleClaudePath 一致"""
+    if prefix.endswith(".app/"): return prefix + "Contents/MacOS/" + os.path.basename(prefix[:-1])[:-4]
+    if prefix.endswith("/versions/"): return prefix + "2.1.0"
+    if prefix.endswith(("/", "-")): return prefix + "2.1.0/claude"
+    return prefix + "/2.1.0/claude"
+def prefix_installed(prefix):
+    """这台 Mac 上有没有装在这个位置的 Claude。和 main.swift 的 claudePrefixInstalled 一致"""
+    if SIM: return prefix.startswith("/Applications/Claude.app/")
+    if prefix.endswith("/"): return os.path.exists(prefix)
+    d, head = os.path.split(prefix)
+    try: return any(n.startswith(head) for n in os.listdir(d))
+    except OSError: return False
+def route_proc(path):
+    """Claude 程序连一个没有专门规则的地址时首条命中的规则"""
+    for r in rules:
+        typ, pl, px = r.get("type", ""), r.get("payload", ""), r.get("proxy", "")
+        t = norm(typ)
+        if proc_match(t, pl, path) or (t == "or" and any(proc_match(norm(a), b, path) for a, b in or_parts(pl))):
+            return f"{typ},{pl}", px, "rule"
+        if catch_all(t, pl): return ("MATCH 兜底" if t == "match" else f"{typ},{pl}（接住全部连接）"), px, "fallback"
+    return "没有规则", "DIRECT", "fallback"
 
 def final_of(px): return px if px in ("DIRECT", "REJECT") else resolve_node(px)
 def country_of(node): return node_country(node) == cc
@@ -611,24 +740,30 @@ for h, what, must in TEST_HOSTS:
     desc, px, sure = route(h)
     hosts_result.append((h, what, must, desc, px, final_of(px), sure))
 
-# IP 段、程序规则：首条出现的那条
-first = {}
-for r in rules:
-    p, t = (r.get("payload") or "").lower(), r.get("type", "")
-    keys = []
-    if "160.79.104" in p: keys.append("IP 段 160.79.104.0/21")
-    if "2607:6bc0" in p: keys.append("IP 段 2607:6bc0::/32")
-    if t.lower().startswith("processpath") and "claude" in p: keys.append("程序 " + r.get("payload", "")[:60])
-    for k in keys: first.setdefault(k, r.get("proxy", ""))
+# Anthropic 网段、Claude 程序：同样按首条命中模拟（MATCH 之后的不算、只盖住一部分的不算、排在前面送去别处的算冲突）
+CORE_CIDRS = {"160.79.104.0/21", "2607:6bc0::/32"}   # 旧版本就要求的两个；之后新增的网段没规则时只提醒
+def good_px(px): f = final_of(px); return f not in ("DIRECT", "REJECT") and country_of(f)
+ip_checks = []    # (标签, 描述, 策略, 种类, 是否核心网段)
+for t_, c in ANTHROPIC_CIDRS:
+    d, px, k = route_cidr(c, good_px); ip_checks.append((f"IP 段 {c}", d, px, k, c in CORE_CIDRS))
+proc_checks = []  # (程序名, 描述, 策略, 种类)
+for x in _L["claudePaths"]:
+    pre = x["prefix"].replace("{{HOME}}", HOME)
+    d, px, k = route_proc(sample_path(pre))
+    if k == "rule" and not good_px(px) and not prefix_installed(pre): k = "fallback"   # 没装的位置命中别的规则不要紧
+    proc_checks.append((x["what"], d, px, k))
 
 nodes_for = {}
 for h, what, must, desc, px, fin, sure in hosts_result:
     if must: nodes_for.setdefault(fin, []).append(h)
-for k, px in first.items(): nodes_for.setdefault(final_of(px), []).append(k)
+for lab, d, px, k, core in ip_checks:
+    if k == "rule": nodes_for.setdefault(final_of(px), []).append(lab)
+for lab, d, px, k in proc_checks:
+    if k == "rule": nodes_for.setdefault(final_of(px), []).append("程序 " + lab)
 
 leaf = [n for n, v in proxies.items() if v.get("type") not in GROUP_TYPES | {"Direct", "Reject", "Compatible", "Pass", "RejectDrop"}]
 in_country = [n for n in leaf if node_country(n) == cc]
-resid = [n for n in in_country if any(k in n for k in ["家宽", "住宅", "原生", "Residential", "ISP", "Home"])]
+resid = [n for n in in_country if audit.resident_kind(n)]   # 名字写着家宽/住宅/原生（名字不一定准，选好后会实测）
 in_use = [n for n in nodes_for if n in in_country]
 suggest = (in_use or resid or in_country or [None])[0]
 
@@ -641,9 +776,20 @@ else:
         mark = "✅" if good else ("❌" if must else "⚠️ ")
         via = f"「{px}」→「{fin}」" if px != fin else f"「{fin}」"
         print(f"   {mark} {h:<36} {what:<12} {via}   ← {desc}")
-    for k, px in first.items():
-        fin = final_of(px); mark = "✅" if country_of(fin) else "❌"
-        print(f"   {mark} {k:<36} {'':<12} 「{fin}」")
+    def ip_bad_(x):    # 这个网段算不算问题：专门规则指向别处；核心网段没专门规则；新网段落到了别国节点
+        lab, d, px, k, core = x; f = final_of(px)
+        if k == "rule": return not good_px(px)
+        return core or (f not in ("DIRECT", "REJECT") and not country_of(f))
+    for x in ip_checks:
+        lab, d, px, k, core = x; fin = final_of(px)
+        mark = "✅" if k == "rule" and good_px(px) else ("❌" if ip_bad_(x) else "⚠️ ")
+        print(f"   {mark} {lab:<36} {'':<12} 「{fin}」   ← {d}")
+    for lab, d, px, k in proc_checks:
+        if k != "rule": continue
+        fin = final_of(px); mark = "✅" if good_px(px) else "❌"
+        print(f"   {mark} 程序 {lab:<33} {'':<12} 「{fin}」   ← {d}")
+    uncovered = [lab for lab, d, px, k in proc_checks if k != "rule"]
+    if uncovered: info(f"这些程序位置没有专门规则（没装就不要紧）：{'、'.join(uncovered)}")
 
     must_bad = [x for x in hosts_result if x[2] and not (x[5] not in ("DIRECT", "REJECT") and country_of(x[5]) and x[6] and not x[3].startswith("MATCH"))]
     opt_bad = [x for x in hosts_result if not x[2] and not (country_of(x[5]) and x[6] and not x[3].startswith("MATCH"))]
@@ -651,9 +797,11 @@ else:
     unsure = [x[0] for x in hosts_result if not x[6]]
     groups_used = sorted({x[4] for x in hosts_result if x[2] and not x[3].startswith("MATCH") and x[4] in proxies and proxies[x[4]].get("type") in GROUP_TYPES})
     match_group = next((x[4] for x in hosts_result if x[3].startswith("MATCH")), None)
-    missing_ip = [k for k in ("IP 段 160.79.104.0/21", "IP 段 2607:6bc0::/32") if k not in first]
-    missing_proc = not any(k.lower().startswith("程序 ^/applications/claude") for k in first)
-    ip_bad = [k for k, px in first.items() if not country_of(final_of(px))]
+    missing_ip = [x[0] for x in ip_checks if x[3] != "rule" and ip_bad_(x)]
+    new_ip_missing = [x[0] for x in ip_checks if x[3] != "rule" and not ip_bad_(x)]
+    missing_proc = not any(k == "rule" and good_px(px) for lab, d, px, k in proc_checks)
+    ip_bad = [x[0] for x in ip_checks if x[3] == "rule" and ip_bad_(x)]
+    proc_bad = [f"{lab}（{d} → {px}）" for lab, d, px, k in proc_checks if k == "rule" and not good_px(px)]
 
     if groups_used:
         auto = [g for g in groups_used if proxies[g].get("type") in AUTO_TYPES]
@@ -669,6 +817,7 @@ else:
     if missing_ip: why.append("缺少 " + "、".join(missing_ip) + " 的规则")
     if ip_bad: why.append("Anthropic IP 段指向了别的国家")
     if missing_proc: why.append("缺少 Claude 程序规则")
+    if proc_bad: why.append("排在前面的程序规则把 Claude 送去了别处：" + "、".join(proc_bad[:2]))
     if groups_used and any(proxies[g].get("type") in AUTO_TYPES for g in groups_used): why.append("用了会自动切换节点的策略组")
     real_nodes = {n for n in nodes_for if n not in ("DIRECT", "REJECT")}
     if len(real_nodes) > 1: why.append("Claude 的流量被分到了不同节点，出口不一致")
@@ -684,6 +833,10 @@ else:
         ai_tasks.append("rules")
     else:
         ok(f"Claude 的全部必需地址、IP 段、程序都走同一个{cname}节点")
+    if new_ip_missing and not why:
+        warn("还没有 " + "、".join(x.replace("IP 段 ", "") for x in new_ip_missing) + " 的规则（清单新加的 Anthropic 网段）",
+             "现在直连这些地址会被防火墙挡住，不会泄露；加上规则后，按 IP 连这些地址的请求才能正常走节点")
+        if "rules" not in ai_tasks: ai_tasks.append("rules")
     if opt_bad and not why:
         warn("登录验证码、付款页面的地址没走" + cname + "（" + "、".join(x[0] for x in opt_bad) + "）",
              "登录、付款时它们也会看到你的 IP，建议加上（别的网站的验证码和付款也会走这个节点）")
@@ -731,6 +884,7 @@ if cc_list:
 
 # ---------- 5. 实测出口 ----------
 print("4. 实测出口（经 Clash，不直连）")
+bad_exit_nodes = set()      # 名字写对、实测国家不对的节点
 ip1 = loc1 = None
 # 只有确定这次测试请求会走目标国家的节点才测：规则没配好时去测，请求会用真实 IP 或别国 IP 连到 Anthropic
 def _to_country(fin, sure=True): return sure and fin not in ("DIRECT", "REJECT") and country_of(fin)
@@ -739,8 +893,8 @@ if mode == "global":
 elif mode == "rule":
     _ca = next((x for x in hosts_result if x[0] == "claude.ai"), None)
     safe_dom = bool(_ca) and _to_country(_ca[5], _ca[6])
-    _ipr = first.get("IP 段 160.79.104.0/21")
-    safe_ip = _ipr is not None and _to_country(final_of(_ipr))
+    _ipr = next((x for x in ip_checks if x[0] == "IP 段 160.79.104.0/21"), None)
+    safe_ip = _ipr is not None and _ipr[3] == "rule" and good_px(_ipr[2])
 else:
     safe_dom = safe_ip = False
 if not tun_on:
@@ -748,35 +902,72 @@ if not tun_on:
 elif not (safe_dom or safe_ip):
     info(f"Claude 的规则还没确定指向{cname}节点，跳过实测（测试请求也会被 Anthropic 看到 IP）。按上面改好后重新检测")
 else:
-    tests = []
+    tests = []      # (标签, 测试函数, 这次请求实际走的节点)
     if safe_dom:
-        ip1, loc1 = trace(); tests.append(("按域名访问（Claude 正常使用）", ip1, loc1))
+        tests.append(("按域名访问（Claude 正常使用）", lambda retry=False: trace(retry=retry), global_node if mode == "global" else _ca[5]))
     else: info(f"按域名访问：claude.ai 的规则还没确定指向{cname}节点，跳过")
     if safe_ip:
-        ip2, loc2 = trace("160.79.104.10"); tests.append(("按 IP 访问（DNS 有缓存的程序）", ip2, loc2))
+        tests.append(("按 IP 访问（DNS 有缓存的程序）", lambda retry=False: trace("160.79.104.10", retry=retry), global_node if mode == "global" else final_of(_ipr[2])))
     else: info(f"按 IP 访问：Anthropic IP 段的规则还没指向{cname}节点，跳过")
-    for label, ip, loc in tests:
+    good_exits = []     # (节点, 出口 IP)
+    for label, fn, via in tests:
+        ip, loc = fn()
+        retried = False
+        if ip and loc != cc:       # 第一次不对：隔几秒再测一次，节点偶尔会临时跳一下
+            if not SIM: time.sleep(5)
+            ip, loc = fn(retry=True); retried = True
         if not ip: bad(f"{label}：请求失败", "检查节点是否可用")
-        elif loc == cc: ok(f"{label}：{ip}（{cname}）")
+        elif loc == cc:
+            ok(f"{label}：{ip}（{cname}）")
+            if retried: info("节点刚才跳过一次（第一次测的不是" + cname + "），第二次是对的。保护程序会自动复测；老是这样就换个节点")
+            good_exits.append((via, ip))
         else:
             cn = COUNTRY.get(loc, (loc,))[0]
-            bad(f"{label}：{ip}（{cn}），不是{cname}",
-                ("全局模式下所有流量都走全局节点，按上面第 2 项处理" if mode == "global" else "说明这类流量命中的规则指向了别的国家，按上面第 3 项改规则"), "rules")
+            if via in bad_exit_nodes: info(f"{label}：同一个节点，同样不对（{cn}）"); continue
+            bad_exit_nodes.add(via)
+            vn = node_country(via)
+            written = COUNTRY.get(vn, (vn or cname,))[0] if vn else cname
+            if mode == "global":
+                bad(f"全局模式下所有流量都走全局节点「{via}」，名字写的是{written}，实测出口在{cn}。是节点名和实际不符。",
+                    f"在 Clash 的“GLOBAL”里换一个{cname}节点再试。这个订阅的其他节点也要留意，可以双击「3 检查订阅靠不靠谱.command」全部查一遍。",
+                    f"Clash 的全局节点「{via}」名字写{written}、实际出口在{cn}。请帮我在 GLOBAL 里换一个{cname}节点，换完重新运行安装向导（需要在界面上点的步骤告诉我，我自己来）。")
+            else:
+                bad(f"节点「{via}」名字写的是{written}，实测出口在{cn}。你的规则没有错，是节点名和实际不符。",
+                    "换一个节点再试。这个订阅的其他节点也要留意，可以双击「3 检查订阅靠不靠谱.command」全部查一遍。",
+                    f"节点「{via}」名字写{written}、实际出口在{cn}（规则没错）。请帮我把 Claude 规则里的这个节点换成订阅里另一个{cname}节点（先备份规则文件），换完重新运行安装向导。")
+    # 出口国家对了：每个实际用到的节点都体检一次（IP 类型、代理标记、风险分）。不拦安装，只提醒
+    seen_nodes = set()
+    for via, ip in good_exits:
+        if via in seen_nodes: continue
+        seen_nodes.add(via)
+        a, p = lookup_ip(ip)
+        zh = lambda c: COUNTRY.get(c, (c or "未知",))[0]
+        level, why = audit.check_node(via, node_country(via), cc, a, p)
+        if level == "ok":
+            audit.render_node(via, node_country(via), cc, a, p, ip, zh, out=print)
+        elif level == "unknown":
+            info(f"节点「{via}」这次没查到这个 IP 的类型和风险，没法体检（不影响安装，过一会儿再试）")
+        else:
+            audit.render_node(via, node_country(via), cc, a, p, ip, zh, out=print, verdict_line=False)
+            warn(f"节点「{via}」{'名不副实' if level == 'bad' else '风险偏高'}，建议换（上面是原因）",
+                 "不影响安装；机房 IP 和被标成代理的 IP 更容易被风控。可以换一个节点，或双击「3 检查订阅靠不靠谱.command」看看这个订阅整体怎么样")
 
 # ---------- 候选节点 ----------
 print(f"5. 你的订阅里{cname}的节点")
+if bad_exit_nodes:          # 刚实测出名不副实的节点，不再推荐它
+    suggest = next((n for n in in_use + resid + in_country if n not in bad_exit_nodes), None)
 if in_country:
     for n in in_country[:12]:
-        print(f"     {'⭐' if n == suggest else '  '} {n}{'（家宽/住宅，推荐）' if n in resid else ''}")
-    if suggest: info(f"⭐ = 推荐：{'你现在 Claude 用的就是它，保持不变（换节点会换出口 IP）' if suggest in nodes_for else ('家宽/住宅 IP 比机房 IP 更像普通用户' if suggest in resid else '订阅里没有标“家宽/住宅”的节点，任选一个，选定后别再换')}")
+        print(f"     {'⭐' if n == suggest else '  '} {n}{'（刚才实测国家不对，别选）' if n in bad_exit_nodes else '（名字写着家宽，选好后会实测）' if n in resid else ''}")
+    if suggest: info(f"⭐ = 推荐：{'你现在 Claude 用的就是它，保持不变（换节点会换出口 IP）' if suggest in nodes_for else ('名字写着家宽的更可能是家庭 IP，但名字不一定准，选好后会实测' if suggest in resid else '订阅里没有写“家宽/住宅”的节点，任选一个，选定后别再换')}")
 else:
     bad(f"订阅里找不到{cname}的节点", f"换一个有{cname}节点的订阅，或者改用和节点国家一致的付款卡")
 
 # ---------- 结论与 AI 指令 ----------
 node_for_ai = None
 if mode != "global":
-    good = sorted([n for n in nodes_for if country_of(n)], key=lambda n: -len(nodes_for[n]))
-    node_for_ai = good[0] if good else suggest   # 已经在用的正确节点优先，保持出口 IP 不变
+    good = sorted([n for n in nodes_for if country_of(n) and n not in bad_exit_nodes], key=lambda n: -len(nodes_for[n]))
+    node_for_ai = good[0] if good else (suggest if suggest not in bad_exit_nodes else next((n for n in in_country if n not in bad_exit_nodes), None))   # 已经在用的正确节点优先，保持出口 IP 不变
 else:
     node_for_ai = suggest
 rules_file = None
@@ -792,7 +983,8 @@ except Exception:
 
 print()
 if not problems and not ai_tasks:
-    print(f"🎉 全部通过：Claude 的流量都从{cname}出去。")
+    if warns: print(f"✅ 可以安装：Claude 的流量都从{cname}出去。但有 {len(warns)} 条提醒，先看看上面的 ⚠️ 再决定要不要换节点。")
+    else: print(f"🎉 全部通过：Claude 的流量都从{cname}出去。")
     if os.environ.get("CG_WIZARD"):
         pass
     elif not os.path.exists("/usr/local/libexec/claude-guard"):

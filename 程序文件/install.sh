@@ -45,7 +45,7 @@ NODE="$(sudo -u "$U" python3 "$DIR/setup-check.py" --detect-node 2>/dev/null || 
 echo; echo "保护程序将要求：Claude 走「${NODE:-?}」，出口国家 $CC"
 read -r -p "确认？直接回车 = 是，或输入别的节点名：" IN; NODE="${IN:-$NODE}"
 [ -n "$NODE" ] || { echo "节点名不能为空"; exit 1; }
-python3 - "$DIR" "$UHOME" "$UUID_" "$NODE" "$CC" "$OLDCONF" <<'PY'
+CONFTXT="$(python3 - "$DIR" "$UHOME" "$UUID_" "$NODE" "$CC" "$OLDCONF" <<'PY'
 import sys
 d,home,uid,node,loc,old=sys.argv[1:]
 import json
@@ -65,21 +65,40 @@ c["blockDomains"]=L["anthropicDomains"]+L["firewallExtraHosts"]+[x["domain"] for
 c["claudePathPrefixes"]=[x["prefix"].replace("{{HOME}}",home) for x in L["claudePaths"]]
 c["requiredHosts"]=[h for h,_,must in L["testHosts"] if must]
 c["claudeArgSubstrings"]=L.get("claudeArgSubstrings",["@anthropic-ai/claude-code"])
-open(f"{d}/config.json","w",encoding="utf-8").write(json.dumps(c,ensure_ascii=False,indent=2))
+print(json.dumps(c,ensure_ascii=False,indent=2))
 PY
-chown "$U" "$DIR/config.json"
+)"
+CONFTXT="$(printf '%s\n' "$CONFTXT" | sed -E "s/\"dryRun\": (true|false)/\"dryRun\": $DRY/")"
+# 文件夹里这份以你的身份写（root 不往你能改的文件夹里写文件）；「检查状态」读的是它，和装进系统的保持一致
+printf '%s\n' "$CONFTXT" | sudo -u "$U" tee "$DIR/config.json" >/dev/null
 
-# 4. 停掉旧版，覆盖安装
+# 4. 先确认新程序和新配置能用，再停旧版、换新版。旧版留一份（.prev），新版起不来就自动换回
+NEWBIN="$DIR/build/claude-guard"
+LIB=/usr/local/libexec/claude-guard
+SUP="/Library/Application Support/ClaudeGuard"
+[ "$("$NEWBIN" --version 2>/dev/null)" = "$(cat "$DIR/VERSION")" ] || { echo "新编译的程序版本不对，没有安装（原来装的不受影响）"; exit 1; }
+install -d -o root -g wheel -m 755 /usr/local/libexec "$SUP" /Library/Logs/ClaudeGuard
+rm -f "$SUP/config.json.new"
+( umask 077; printf '%s\n' "$CONFTXT" > "$SUP/config.json.new" ); chown root:wheel "$SUP/config.json.new"
+"$NEWBIN" "$SUP/config.json.new" --check-config >/dev/null || { rm -f "$SUP/config.json.new"; echo "生成的配置读不出来，没有安装（原来装的不受影响）"; exit 1; }
+install -o root -g wheel -m 755 "$NEWBIN" "$LIB.new"
 launchctl bootout system/$LABEL 2>/dev/null || true
-install -d -o root -g wheel -m 755 /usr/local/libexec "/Library/Application Support/ClaudeGuard" /Library/Logs/ClaudeGuard
-install -o root -g wheel -m 755 "$DIR/build/claude-guard" /usr/local/libexec/claude-guard
-# 文件夹里的配置和装进系统的保持一致（「检查状态」读的是文件夹里这份）
-T="$(sed -E "s/\"dryRun\": (true|false)/\"dryRun\": $DRY/" "$DIR/config.json")" && printf '%s\n' "$T" > "$DIR/config.json"
-cp "$DIR/config.json" "/Library/Application Support/ClaudeGuard/config.json"
-chown root:wheel "/Library/Application Support/ClaudeGuard/config.json"
-chmod 600 "/Library/Application Support/ClaudeGuard/config.json"
+[ -f "$LIB" ] && cp -p "$LIB" "$LIB.prev"
+[ -f "$SUP/config.json" ] && cp -p "$SUP/config.json" "$SUP/config.json.prev"
+mv -f "$LIB.new" "$LIB"; mv -f "$SUP/config.json.new" "$SUP/config.json"
 install -o root -g wheel -m 644 "$DIR/$LABEL.plist" /Library/LaunchDaemons/$LABEL.plist
 launchctl bootstrap system /Library/LaunchDaemons/$LABEL.plist
 launchctl enable system/$LABEL
 sleep 4
+if ! pgrep -f "^$LIB" >/dev/null; then
+  if [ -f "$LIB.prev" ]; then
+    launchctl bootout system/$LABEL 2>/dev/null || true
+    mv -f "$LIB.prev" "$LIB"; [ -f "$SUP/config.json.prev" ] && mv -f "$SUP/config.json.prev" "$SUP/config.json"
+    launchctl bootstrap system /Library/LaunchDaemons/$LABEL.plist; launchctl enable system/$LABEL
+    echo "⚠️  新版没能启动，已换回原来的版本。详情见 /Library/Logs/ClaudeGuard/guard.log"
+  else
+    echo "⚠️  保护程序没能启动。详情见 /Library/Logs/ClaudeGuard/guard.log"
+  fi
+  exit 1
+fi
 echo; echo "已安装（$([ $DRY = true ] && echo 演练 || echo 正式)模式）。"

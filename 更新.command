@@ -2,7 +2,8 @@
 # 双击运行：已经装过的，直接更新程序，节点、国家、模式等设置保持不变
 cd "$(dirname "$0")/程序文件" || exit 1
 rd() { IFS= read -r -p "$1" "$2" || { echo; exit 0; }; }
-xattr -dr com.apple.quarantine "$(cd .. && pwd)" 2>/dev/null
+# 只处理本项目自己的按钮（*.command）和「程序文件」文件夹，不碰同一位置的其他文件
+xattr -d com.apple.quarantine ../*.command 2>/dev/null; xattr -dr com.apple.quarantine . 2>/dev/null
 clear
 NEW="$(cat VERSION 2>/dev/null)"
 if [ ! -x /usr/local/libexec/claude-guard ]; then

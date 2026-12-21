@@ -5,6 +5,6 @@ set -uo pipefail
 launchctl bootout system/local.claude-guard 2>/dev/null
 rm -f /Library/LaunchDaemons/local.claude-guard.plist
 [ -x /usr/local/libexec/claude-guard ] && /usr/local/libexec/claude-guard "/Library/Application Support/ClaudeGuard/config.json" --cleanup
-rm -f /usr/local/libexec/claude-guard
+rm -f /usr/local/libexec/claude-guard /usr/local/libexec/claude-guard.prev /usr/local/libexec/claude-guard.new
 rm -rf "/Library/Application Support/ClaudeGuard"
 echo "已卸载。日志保留在 /Library/Logs/ClaudeGuard/ 和 ~/Library/Logs/Claude/Claude 拦截记录/（不需要可手动删除）。"

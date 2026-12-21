@@ -8,7 +8,7 @@ echo "换节点就是换出口 IP，别频繁换。切换过程中 Claude 会被
 echo
 # 保护程序自己报告的当前节点（所有人可读）；旧版本没有这个文件时，读文件夹里的配置
 SF="/Library/Application Support/ClaudeGuard/status.txt"
-if [ -r "$SF" ]; then IFS=$'\t' read -r _ _ _ OLD CC < "$SF"
+if [ -r "$SF" ]; then IFS=$'\t' read -r _ _ _ OLD CC _ < "$SF"
 elif [ -f config.json ]; then
   OLD="$(python3 -c 'import json;print(json.load(open("config.json"))["expectedNode"])')"
   CC="$(python3 -c 'import json;print(json.load(open("config.json"))["expectedLoc"])')"
@@ -51,4 +51,41 @@ sudo bash set-node.sh "$NEW" || { echo "没有改成。"; rd "按回车关闭" _
 sleep 8
 echo
 bash verify.sh
+echo
+echo "③ 核对新节点：实际出口国家对不对、名字写“家宽”的是不是真家宽"
+# 和「2 检查当前连接纯净度.command」一样：只有保护程序报告“已就绪”（Claude 的规则都指向正确节点），才敢去连 claude.ai
+S_STATE=""
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [ -r "$SF" ] && IFS=$'\t' read -r S_TIME S_STATE S_TEXT S_NODE S_LOC S_FW < "$SF"
+  # 状态里的节点要已经是新节点，免得读到切换前的旧状态
+  if [ "$S_NODE" = "$NEW" ]; then
+    [ "$S_STATE" = "ready" ] && break
+  else S_STATE=""; S_TEXT="还没换到新节点"; fi
+  sleep 2
+done
+if [ "$S_STATE" != "ready" ] && [ "${S_TEXT#出口不对}" != "$S_TEXT" ]; then
+  # 出口国家不对时保护程序不会就绪，它已经实测过了，直接用它的结果
+  printf '\033[1;31m   ❌ 节点「%s」名字和实际不符：保护程序实测%s。\033[0m\n' "$NEW" "$S_TEXT"
+  echo "      可能是节点临时跳了，会自动复测；一直这样就再换一个节点。"
+  echo "      这个订阅的其他节点也要留意：双击「3 检查订阅靠不靠谱.command」可以全部查一遍。"
+elif [ "$S_STATE" != "ready" ]; then
+  echo "   保护程序还没就绪（${S_TEXT:-读不到状态}），先不测。稍后双击「2 检查当前连接纯净度.command」再核对。"
+else
+  R="$(curl -s -m 10 https://claude.ai/cdn-cgi/trace)"
+  IP="$(printf '%s\n' "$R" | sed -n 's/^ip=//p')"; LOC="$(printf '%s\n' "$R" | sed -n 's/^loc=//p')"
+  if [ -z "$IP" ]; then echo "   连不上 claude.ai，新节点可能不通。过一会儿双击「2 检查当前连接纯净度.command」再看。"
+  else
+    if [ "$LOC" != "$CC" ]; then
+      echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+      printf '\033[1;31m  ❌ 节点「%s」名字写的是 %s，实测出口在 %s：名字和实际不符。\033[0m\n' "$NEW" "$CC" "${LOC:-未知}"
+      echo "     可能是节点刚好跳了一下，过一会儿再测；一直这样就再换一个节点。"
+      echo "     这个订阅的其他节点也要留意：双击「3 检查订阅靠不靠谱.command」可以全部查一遍。"
+      echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    else
+      echo "   ✅ 实测出口在 $CC，和节点名一致"
+    fi
+    echo
+    python3 setup-check.py --purity "$IP" "$NEW"
+  fi
+fi
 rd "按回车关闭窗口" _

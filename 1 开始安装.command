@@ -5,7 +5,8 @@ cd "$(dirname "$0")/程序文件" || exit 1
 rd() { IFS= read -r -p "$1" "$2" || { echo; exit 0; }; }
 # 从网上下载的文件带“隔离”标记，macOS 15 起每个都要去系统设置里点一次“仍要打开”。
 # 这个文件已经被你允许打开了，顺手把同一文件夹里其余按钮和程序的标记去掉，省得再点 4 次
-xattr -dr com.apple.quarantine "$(cd .. && pwd)" 2>/dev/null
+# 只处理本项目自己的按钮（*.command）和「程序文件」文件夹，不碰同一位置的其他文件
+xattr -d com.apple.quarantine ../*.command 2>/dev/null; xattr -dr com.apple.quarantine . 2>/dev/null
 clear
 VER="$(cat VERSION 2>/dev/null)"
 echo "==================== Claude 护航 v$VER · 安装向导 ===================="

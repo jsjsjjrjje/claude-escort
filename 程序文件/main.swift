@@ -10,7 +10,7 @@ import Network
 
 // MARK: - 配置
 
-let appVersion = "1.2.4"   // 和「程序文件/VERSION」保持一致
+let appVersion = "1.2.8"   // 和「程序文件/VERSION」保持一致
 
 struct Config: Codable {
     var dryRun: Bool                 // true = 只记录和提醒，不结束进程
@@ -58,6 +58,7 @@ guard var cfg = loadConfig() else {
     FileHandle.standardError.write("读取配置失败: \(configPath)\n".data(using: .utf8)!)
     exit(2)
 }
+if args.contains("--check-config") { print("配置可以读取"); exit(0) }   // 安装/更新时先用新程序检查新配置，再替换
 var configMTime = (try? FileManager.default.attributesOfItem(atPath: configPath)[.modificationDate] as? Date) ?? nil
 
 let queue = DispatchQueue(label: "claude-guard")
@@ -71,6 +72,7 @@ let tsFormatter: DateFormatter = {
     return f
 }()
 
+var logPermsFixed = false
 func log(_ msg: String) {
     let line = "\(tsFormatter.string(from: Date())) \(cfg.dryRun ? "[演练] " : "")\(msg)\n"
     if onceMode { print(line, terminator: ""); return }
@@ -83,8 +85,11 @@ func log(_ msg: String) {
         try? FileManager.default.moveItem(atPath: path, toPath: path + ".1")
     }
     if !FileManager.default.fileExists(atPath: path) {
-        FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o644])
+        FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o640])
+        logPermsFixed = false
     }
+    // 运行日志里有出口 IP：只给 root 和管理员组读（「检查状态」以管理员身份读得到），其他账户读不到
+    if !logPermsFixed && getuid() == 0 { for f in [path, path + ".1"] { chown(f, 0, 80); chmod(f, 0o640) }; logPermsFixed = true }
     if let h = FileHandle(forWritingAtPath: path) {
         h.seekToEndOfFile()
         h.write(line.data(using: .utf8)!)
@@ -240,50 +245,51 @@ func yamlTop(_ text: String, _ key: String) -> String? {
 /// 候选接口：各种 Clash 客户端（Clash Verge Rev、Mihomo Party、ClashX Meta、FlClash……）的配置文件 + 常见固定位置
 func mihomoCandidates() -> [MihomoEP] {
     let home = userHome(), uid = cfg.userUID
-    let files = [
-        "\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml",
-        "\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml",
-        "\(home)/Library/Application Support/mihomo-party/work/config.yaml",
-        "\(home)/Library/Application Support/io.github.clash-nyanpasu/clash-config.yaml",
-        "\(home)/Library/Application Support/com.follow.clash/config.yaml",
-        "\(home)/.config/clash.meta/config.yaml",
-        "\(home)/.config/mihomo/config.yaml",
-        "\(home)/.config/clash/config.yaml",
+    let verge = "\(home)/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+    // 每个客户端：它的配置文件、它的常见接口位置。某个软件的密钥只发给这个软件自己的接口，不拿去别的接口挨个试
+    let clients: [(files: [String], socks: [String])] = [
+        (["\(verge)/clash-verge.yaml", "\(verge)/config.yaml"],
+         ["/var/run/clash-verge-service/users/\(uid)/verge-mihomo.sock", "/tmp/verge/verge-mihomo.sock", "/tmp/verge-mihomo.sock", "/var/tmp/verge/verge-mihomo.sock"]),
+        (["\(home)/Library/Application Support/mihomo-party/work/config.yaml"], ["\(home)/Library/Application Support/mihomo-party/mihomo-party.sock"]),
+        (["\(home)/Library/Application Support/io.github.clash-nyanpasu/clash-config.yaml"], []),
+        (["\(home)/Library/Application Support/com.follow.clash/config.yaml"], []),
+        (["\(home)/.config/clash.meta/config.yaml", "\(home)/.config/mihomo/config.yaml", "\(home)/.config/clash/config.yaml"], []),
     ]
-    var secrets: [String] = []
+    let defaults = ["set-your-secret", ""]   // 客户端公开的默认密钥，不算机密
     var out: [MihomoEP] = []
     if cfg.mihomoSocket != "auto" && !cfg.mihomoSocket.isEmpty {
         out.append(MihomoEP(sock: cfg.mihomoSocket, secret: cfg.mihomoSecret == "auto" ? "" : cfg.mihomoSecret, from: "配置文件指定"))
     }
-    for f in files {
-        guard let text = try? String(contentsOfFile: f, encoding: .utf8) else { continue }
-        let dir = (f as NSString).deletingLastPathComponent
-        let sec = yamlTop(text, "secret") ?? ""
-        if !secrets.contains(sec) { secrets.append(sec) }
-        if var u = yamlTop(text, "external-controller-unix"), !u.isEmpty {
-            if !u.hasPrefix("/") { u = dir + "/" + u }
-            out.append(MihomoEP(sock: u, secret: sec, from: f))
+    for c in clients {
+        var secrets: [String] = [], mine: [MihomoEP] = []
+        for f in c.files {
+            guard let text = try? String(contentsOfFile: f, encoding: .utf8) else { continue }
+            let dir = (f as NSString).deletingLastPathComponent
+            let sec = yamlTop(text, "secret") ?? ""
+            if !secrets.contains(sec) { secrets.append(sec) }
+            if var u = yamlTop(text, "external-controller-unix"), !u.isEmpty {
+                if !u.hasPrefix("/") { u = dir + "/" + u }
+                mine.append(MihomoEP(sock: u, secret: sec, from: f))
+            }
+            if let t = yamlTop(text, "external-controller"), !t.isEmpty, let i = t.lastIndex(of: ":"), let port = UInt16(t[t.index(after: i)...]) {
+                var h = String(t[..<i]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                if h.isEmpty || h == "0.0.0.0" || h == "localhost" || h == "::" { h = "127.0.0.1" }
+                if h.contains(":") == false { mine.append(MihomoEP(host: h, port: port, secret: sec, from: f)) }
+            }
         }
-        if let t = yamlTop(text, "external-controller"), !t.isEmpty, let c = t.lastIndex(of: ":"), let port = UInt16(t[t.index(after: c)...]) {
-            var h = String(t[..<c]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            if h.isEmpty || h == "0.0.0.0" || h == "localhost" || h == "::" { h = "127.0.0.1" }
-            if h.contains(":") == false { out.append(MihomoEP(host: h, port: port, secret: sec, from: f)) }
+        for d in defaults where !secrets.contains(d) { secrets.append(d) }
+        for p in c.socks { mine.append(MihomoEP(sock: p, secret: secrets[0], from: "常见位置")) }
+        // 同一个软件的接口：它自己配置里的密钥优先，再试它的其他密钥和默认密钥
+        for e in mine {
+            out.append(e)
+            for sec in secrets where sec != e.secret { var x = e; x.secret = sec; out.append(x) }
         }
     }
-    for s in ["set-your-secret", ""] where !secrets.contains(s) { secrets.append(s) }
-    for p in ["/var/run/clash-verge-service/users/\(uid)/verge-mihomo.sock", "/tmp/verge/verge-mihomo.sock", "/tmp/verge-mihomo.sock",
-              "/var/tmp/verge/verge-mihomo.sock", "\(home)/Library/Application Support/mihomo-party/mihomo-party.sock"] {
-        for sec in secrets { out.append(MihomoEP(sock: p, secret: sec, from: "常见位置")) }
-    }
+    // 常见端口：不知道是哪个软件的，只试默认密钥
     for port: UInt16 in [9090, 9097, 9091] {
-        for sec in secrets { out.append(MihomoEP(host: "127.0.0.1", port: port, secret: sec, from: "常见端口")) }
+        for sec in defaults { out.append(MihomoEP(host: "127.0.0.1", port: port, secret: sec, from: "常见端口")) }
     }
-    // 同一个接口，配置文件里的密钥优先，再试其他密钥
-    var extra: [MihomoEP] = []
-    for e in out where !e.sock.isEmpty || e.port != 0 {
-        for sec in secrets where sec != e.secret { var x = e; x.secret = sec; extra.append(x) }
-    }
-    return out + extra
+    return out
 }
 
 /// 依次试候选接口，用 /version 确认是 mihomo（Clash Meta）内核。成功返回 true
@@ -426,6 +432,12 @@ func isClaudeByArgs(_ pid: pid_t, _ path: String) -> Bool {
 var tunOK = false
 var clashOK = false           // mode == rule 且 TUN 已开
 var clashFailCount = 0
+// 下面两个时间用开机时长（不含睡眠），免得睡一觉醒来就被当成“断了很久”
+var firstClashFail = 0.0    // 这一轮连不上是从什么时候开始的：满 5 秒还连不上才算断（Clash 重启几秒不误关 Claude）
+var lastClashFail = 0.0
+var clashHung = false       // 上次失败是接口卡住（不是马上被拒绝）：隔 5 秒再试，免得一直占着主队列
+var clashDown = false       // 已判定连不上
+func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
 var clashTunOn = false     // Clash 连得上且 TUN 开着（不管模式、节点对不对）：这时系统 DNS 由 Clash 接管，解析不会直连出去
 /// TUN 网卡地址："auto" = 用 Clash 报告的地址（记在状态目录，Clash 没启动时也知道），默认 198.18.0.1
 var learnedTun = (try? String(contentsOfFile: stateDir() + "/tun-address.txt", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -439,7 +451,7 @@ var rulesReason = "刚启动，正在读取 Clash 规则"
 var exitOK = false
 var exitReason = "刚启动，正在实测出口"
 var exitPending = true   // 出口还没测出结果、也没发现任何问题（刚启动、Clash 刚恢复、节点刚更换）：这时被挡算“保护性暂挡”
-var exitStaleSince: Date? = nil   // 睡眠唤醒/换网络后、复测通过前：先用防火墙断开 Claude 的网络，不关 Claude；1 分钟还没测通才算未就绪
+var exitStaleSince: Double? = nil   // 睡眠唤醒/换网络后、复测通过前（开机时长，不含睡眠）：先用防火墙断开 Claude 的网络，不关 Claude；1 分钟还没测通才算未就绪
 var exitStaleWhy = ""
 var exitFailCount = 0             // 连续测不到出口的次数
 var lastExitAttempt = Date.distantPast
@@ -453,9 +465,11 @@ var lastKillRecordReason = ""
 let startupReason = "刚启动，正在检查（全部查过才放行）"
 // 状态历史：时间、原因文字、是否只是“保护性暂挡”（还没发现真问题，只是先挡住等出口测完）
 var stateHistory: [(time: Date, text: String, transient: Bool)] = [(Date(), startupReason, true)]   // 开机到第一次判断之间也有记录，拦截记录才不会写成“已就绪”
-/// 某个时刻保护程序的判断（数据包时间可能比处理时间早一点）
+var stateBackdate: Date? = nil   // 下一条状态记录的时间往前推到这里（睡眠唤醒：从睡前最后一次检查算起）
+/// 某个时刻保护程序的判断。不留余量：变严的记录按切换前的时间记、变松的按切换后的时间记，
+/// 切换前一瞬间被挡的包算旧状态（以前留 0.05 秒余量，恢复放行前被挡的包会被误记成“已就绪”）
 func reasonAt(_ t: Date) -> (text: String, transient: Bool) {
-    let e = stateHistory.last(where: { $0.time <= t.addingTimeInterval(0.05) })
+    let e = stateHistory.last(where: { $0.time <= t })
     let r = e?.text ?? (currentReason() ?? "已就绪")
     return (r == "已就绪" ? "检查显示已就绪，但这条流量没走 Clash" : r, e?.transient ?? false)
 }
@@ -471,22 +485,29 @@ func currentReason() -> String? {
     if let t = exitStaleSince {
         // “复测中先断网、不关 Claude”的前提是防火墙真把网络封死了；没封死（防火墙没启用、地址表空着、演练模式）就不给宽限
         if !(fwActive && fwStrictActive && !tunIPs.isEmpty) { return "\(exitStaleWhy)后正在复测出口（防火墙没封住网络，先关掉 Claude）" }
-        if Date().timeIntervalSince(t) > 60 { return "\(exitStaleWhy)后 1 分钟还没测通出口（节点不通或没网），测对了才放行" }
+        if uptime() - t > 60 { return "\(exitStaleWhy)后 1 分钟还没测通出口（节点不通或没网），测对了才放行" }
     }
     return nil
 }
 
 func checkClash() {
-    guard let obj = mihomoGet("/configs") as? [String: Any] else {
+    let t0 = uptime()
+    guard let obj = mihomoGet("/configs", timeoutSec: 1) as? [String: Any] else {
+        if clashFailCount == 0 { firstClashFail = t0 }
         clashFailCount += 1
         if Date().timeIntervalSince(lastDiscover) > 5, discoverMihomo(reason: "原接口连不上，重新查找"),
-           let o2 = mihomoGet("/configs") as? [String: Any] { _ = o2; clashFailCount = 0; checkClash(); return }
-        if clashFailCount >= 2 { clashOK = false; clashTunOn = false; clashReason = "连不上 Clash 内核（没在运行，或找不到它的控制接口）" }
+           mihomoGet("/configs", timeoutSec: 1) is [String: Any] { checkClash(); return }
+        lastClashFail = uptime(); clashHung = lastClashFail - t0 >= 0.8
+        if onceMode || (clashFailCount >= 2 && lastClashFail - firstClashFail >= 5) {
+            clashDown = true; clashOK = false; clashTunOn = false; clashReason = "连不上 Clash 内核（没在运行，或找不到它的控制接口）"
+        }
         return
     }
-    let wasBad = !clashOK
-    clashFailCount = 0
     let mode = (obj["mode"] as? String ?? "").lowercased()
+    // 刚恢复（哪怕只失败过一次）或刚切换模式：规则可能变了，下面马上复查，不等 rulesTimer
+    let recheck = !clashOK || clashFailCount > 0 || mode != clashMode
+    if clashFailCount > 0 { groupCache.removeAll() }
+    clashFailCount = 0; clashDown = false
     clashMode = mode
     let tunEnabled = ((obj["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
     if tunEnabled && !clashTunOn { clashTunOn = true; refreshTunIPs() }
@@ -513,7 +534,7 @@ func checkClash() {
     }
     else if mode != "rule" { clashOK = false; clashReason = "Clash 不是规则模式（现在是 \(mode)）" }
     else { clashOK = true; clashReason = "" }
-    if wasBad && clashOK { checkRules() }   // 内核刚恢复，规则可能变了，立即复查
+    if recheck && clashOK { checkRules() }
 }
 
 /// 一条域名规则是否命中 host（mihomo 的规则类型名）
@@ -538,37 +559,181 @@ func maybeHasClaude(_ name: String) -> Bool {
     return n.range(of: #"(^|[^a-z])ai([^a-z]|$)"#, options: .regularExpression) != nil
 }
 
+let orRuleRegex = try! NSRegularExpression(pattern: #"\(\s*([A-Za-z0-9-]+)\s*,\s*([^,()]+)\)"#)
+func normType(_ t: String) -> String { t.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "") }
+/// OR 组合规则里的各个条件（类型、值）
+func orParts(_ payload: String) -> [(String, String)] {
+    let ns = payload as NSString
+    return orRuleRegex.matches(in: payload, range: NSRange(location: 0, length: ns.length)).map {
+        (ns.substring(with: $0.range(at: 1)), ns.substring(with: $0.range(at: 2)).trimmingCharacters(in: .whitespaces))
+    }
+}
+/// 端口写法（443、80/443、400-500）里有没有这个端口
+func portSpecHas(_ spec: String, _ port: Int) -> Bool {
+    for part in spec.split(whereSeparator: { $0 == "/" || $0 == "," }) {
+        let r = part.split(separator: "-").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        if r.count == 1 && r[0] == port { return true }
+        if r.count == 2 && r[0] <= port && port <= r[1] { return true }
+    }
+    return false
+}
+/// 不看具体目标、会接住 Claude 几乎所有连接的规则：MATCH、整个 TCP、443 端口、0.0.0.0/0
+func catchAllRule(_ t: String, _ payload: String) -> Bool {
+    let p = payload.trimmingCharacters(in: .whitespaces).lowercased()
+    switch t {
+    case "match": return true
+    case "network": return p == "tcp"
+    case "dstport": return portSpecHas(p, 443)
+    case "ipcidr", "ipcidr6": return p.hasSuffix("/0")
+    default: return false
+    }
+}
+/// 解析网段（IPv4 / IPv6）：地址字节 + 前缀长度
+func parseCIDR(_ s: String) -> (bytes: [UInt8], bits: Int)? {
+    let parts = s.trimmingCharacters(in: .whitespaces).split(separator: "/", maxSplits: 1).map(String.init)
+    guard let addr = parts.first else { return nil }
+    var b = [UInt8](repeating: 0, count: 16)
+    let n: Int
+    if inet_pton(AF_INET, addr, &b) == 1 { n = 4 } else if inet_pton(AF_INET6, addr, &b) == 1 { n = 16 } else { return nil }
+    let bits = parts.count > 1 ? (Int(parts[1]) ?? -1) : n * 8
+    guard bits >= 0 && bits <= n * 8 else { return nil }
+    return (Array(b.prefix(n)), bits)
+}
+func samePrefix(_ a: [UInt8], _ b: [UInt8], _ bits: Int) -> Bool {
+    guard a.count == b.count else { return false }
+    for i in 0..<bits where a[i / 8] & UInt8(0x80 >> (i % 8)) != b[i / 8] & UInt8(0x80 >> (i % 8)) { return false }
+    return true
+}
+/// 程序规则是否命中这个程序（不分大小写：宁可多报冲突，不漏报）
+func processRuleMatches(_ t: String, _ payload: String, path: String) -> Bool {
+    let name = (path as NSString).lastPathComponent
+    switch t {
+    case "process", "processname": return payload.caseInsensitiveCompare(name) == .orderedSame
+    case "processpath": return payload.caseInsensitiveCompare(path) == .orderedSame
+    case "processnameregex": return name.range(of: payload, options: [.regularExpression, .caseInsensitive]) != nil
+    case "processpathregex": return path.range(of: payload, options: [.regularExpression, .caseInsensitive]) != nil
+    default: return false
+    }
+}
+/// 这台 Mac 上有没有装在这个位置的 Claude（前缀以 / 结尾看文件夹在不在；否则看同一文件夹里有没有这样开头的）
+func claudePrefixInstalled(_ prefix: String) -> Bool {
+    let fm = FileManager.default
+    if prefix.hasSuffix("/") { return fm.fileExists(atPath: prefix) }
+    let dir = (prefix as NSString).deletingLastPathComponent, head = (prefix as NSString).lastPathComponent
+    return ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).contains { $0.hasPrefix(head) }
+}
+/// 每个 Claude 程序位置造一个示例程序路径，用来模拟“这个程序的连接会命中哪条规则”
+func sampleClaudePath(_ prefix: String) -> String {
+    if prefix.hasSuffix(".app/") {
+        let app = ((prefix as NSString).lastPathComponent as NSString).deletingPathExtension
+        return prefix + "Contents/MacOS/" + app
+    }
+    if prefix.hasSuffix("/versions/") { return prefix + "2.1.0" }   // 官方安装的 Claude Code，程序名就是版本号
+    if prefix.hasSuffix("/") || prefix.hasSuffix("-") { return prefix + "2.1.0/claude" }
+    return prefix + "/2.1.0/claude"
+}
+
 /// 模拟 mihomo“从上往下、第一条命中生效”：host 会走哪条规则。sure=false 表示落到看不到内容的规则集，无法确认
 func routeHost(_ host: String, _ rules: [[String: Any]]) -> (rule: String, proxy: String, sure: Bool) {
     for r in rules {
         let type = r["type"] as? String ?? "", payload = r["payload"] as? String ?? "", proxy = r["proxy"] as? String ?? ""
-        let t = type.lowercased().replacingOccurrences(of: "-", with: "")
+        let t = normType(type)
         switch t {
         case "domain", "domainsuffix", "domainkeyword", "domainregex":
             if domainRuleMatches(host, type, payload) { return ("\(type),\(payload)", proxy, true) }
         case "or":
-            let re = try! NSRegularExpression(pattern: #"\(\s*([A-Za-z-]+)\s*,\s*([^,()]+)\)"#)
-            let ns = payload as NSString
-            for m in re.matches(in: payload, range: NSRange(location: 0, length: ns.length)) {
-                if domainRuleMatches(host, ns.substring(with: m.range(at: 1)), ns.substring(with: m.range(at: 2))) { return ("OR 组合规则", proxy, true) }
-            }
+            if orParts(payload).contains(where: { domainRuleMatches(host, $0.0, $0.1) }) { return ("OR 组合规则", proxy, true) }
         case "ruleset", "geosite":
             if maybeHasClaude(payload) { return ("\(type),\(payload)（规则集，看不到内容）", proxy, false) }
-        case "match":
-            return ("MATCH 兜底", proxy, true)
-        default: continue
+        default:
+            if catchAllRule(t, payload) { return (t == "match" ? "MATCH 兜底" : "MATCH 兜底（\(type),\(payload) 接住了全部连接）", proxy, true) }
         }
     }
     return ("没有规则", "DIRECT", true)
 }
 
-func checkRules() {
-    guard let obj = mihomoGet("/rules", timeoutSec: 5) as? [String: Any],
-          let rules = obj["rules"] as? [[String: Any]] else {
-        if rulesReason.hasPrefix("刚启动") { rulesReason = "读不到 Clash 的规则（正在重试）" }
-        return   // 读不到就维持原判断（刚启动时原判断就是“未就绪”）
+/// 直接按 IP 连 Claude 某个网段时会命中哪条规则。whole=false：先命中的规则只盖住了这个网段的一部分，且指向别处
+func routeCIDR(_ target: (bytes: [UInt8], bits: Int), _ rules: [[String: Any]], ok: (String) -> Bool) -> (rule: String, proxy: String, kind: RouteKind) {
+    for r in rules {
+        let type = r["type"] as? String ?? "", payload = r["payload"] as? String ?? "", proxy = r["proxy"] as? String ?? ""
+        let t = normType(type)
+        var nets: [String] = []
+        if t == "ipcidr" || t == "ipcidr6" { nets = [payload] }
+        else if t == "or" { nets = orParts(payload).filter { ["ipcidr", "ipcidr6"].contains(normType($0.0)) }.map { $0.1 } }
+        for n in nets {
+            guard let rn = parseCIDR(n), rn.bytes.count == target.bytes.count,
+                  samePrefix(rn.bytes, target.bytes, min(rn.bits, target.bits)) else { continue }
+            if rn.bits <= target.bits { return ("\(type),\(n)", proxy, ok(proxy) ? .ok : .wrong) }   // 整个网段都命中这条
+            if !ok(proxy) { return ("\(type),\(n)（只盖住一部分）", proxy, .wrong) }               // 一部分被送去别处
+            // 一部分指向正确节点：继续往下找剩下的部分
+        }
+        if !nets.isEmpty { continue }
+        if catchAllRule(t, payload) { return (t == "match" ? "MATCH 兜底" : "\(type),\(payload)（接住全部连接）", proxy, .fallback) }
+        if t == "geoip" && !["cn", "lan", "private"].contains(payload.lowercased()) { return ("\(type),\(payload)（按国家分流，无法确认）", proxy, .fallback) }
+        if t == "ruleset" && maybeHasClaude(payload) { return ("\(type),\(payload)（规则集，看不到内容）", proxy, .fallback) }
     }
+    return ("没有规则", "DIRECT", .fallback)
+}
+
+/// Claude 程序连一个没有专门规则的地址时，会命中哪条规则（域名规则、具体 IP 规则不算）
+func routeProcess(_ path: String, _ rules: [[String: Any]], ok: (String) -> Bool) -> (rule: String, proxy: String, kind: RouteKind) {
+    for r in rules {
+        let type = r["type"] as? String ?? "", payload = r["payload"] as? String ?? "", proxy = r["proxy"] as? String ?? ""
+        let t = normType(type)
+        if processRuleMatches(t, payload, path: path) { return ("\(type),\(payload)", proxy, ok(proxy) ? .ok : .wrong) }
+        if t == "or", orParts(payload).contains(where: { processRuleMatches(normType($0.0), $0.1, path: path) }) {
+            return ("OR 组合规则（程序）", proxy, ok(proxy) ? .ok : .wrong)
+        }
+        if catchAllRule(t, payload) { return (t == "match" ? "MATCH 兜底" : "\(type),\(payload)（接住全部连接）", proxy, .fallback) }
+    }
+    return ("没有规则", "DIRECT", .fallback)
+}
+enum RouteKind { case ok, wrong, fallback }
+/// 旧版本就要求必须有规则的两个网段；之后清单新增的网段，没规则时只要不被送去别的节点就不算未就绪（直连会被防火墙挡住）
+let coreCIDRs: Set<String> = ["160.79.104.0/21", "2607:6bc0::/32"]
+
+/// 去掉每条规则里的命中统计（一上网就变），只留规则本身和“是否停用”，用来判断规则有没有变
+func stripRuleStats(_ d: Data) -> Data {
+    let key = Array("\"extra\":{".utf8), off = Array("\"disabled\":true".utf8)
+    var out = Data(capacity: d.count)
+    d.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
+        guard var cur = b.baseAddress else { return }
+        let end = cur + b.count
+        while let p = memmem(cur, end - cur, key, key.count), let q = memchr(p + key.count, 0x7D, end - (UnsafeRawPointer(p) + key.count)) {
+            out.append(cur.assumingMemoryBound(to: UInt8.self), count: UnsafeRawPointer(p) - cur)
+            if memmem(p, UnsafeRawPointer(q) - UnsafeRawPointer(p), off, off.count) != nil { out.append(0x21) }
+            cur = UnsafeRawPointer(q) + 1
+        }
+        out.append(cur.assumingMemoryBound(to: UInt8.self), count: end - cur)
+    }
+    return out
+}
+/// 上次完整检查通过时的规则内容、检查条件，以及 Claude 规则用到的策略组。规则没变就不用再逐条解析（几千条，费 CPU）
+var rulesPassed: (body: Data, want: String, hosts: [String]?, groups: [String])? = nil
+var rulesLastRead = 0.0   // 最近一次读到规则的时间（开机时长）
+
+func checkRules() {
+    let body = mihomo.sock.isEmpty && mihomo.port == 0 ? nil : mihomoRaw(mihomo, "/rules", timeoutSec: 2).flatMap { $0.0 == 200 ? $0.1 : nil }
+    let stripped = body.map(stripRuleStats)
+    if clashMode != "global", let s = stripped, let c = rulesPassed, c.want == cfg.expectedNode, c.hosts == cfg.requiredHosts, c.body == s,
+       c.groups.allSatisfy({ resolveNode($0) == c.want }) {   // 规则没变，但策略组里可能换了节点，每次都要查
+        rulesLastRead = uptime(); rulesOK = true; rulesReason = ""; wrongRuleProxy = ""; return
+    }
+    rulesPassed = nil
+    guard let b = body, let obj = (try? JSONSerialization.jsonObject(with: b)) as? [String: Any],
+          let all = obj["rules"] as? [[String: Any]] else {
+        if rulesReason.hasPrefix("刚启动") { rulesReason = "读不到 Clash 的规则（正在重试）" }
+        // 偶尔读一次失败维持原判断；连续 10 秒以上读不到，就不能再当规则还是好的
+        if rulesOK && uptime() - rulesLastRead > 10 {
+            rulesOK = false
+            rulesReason = "超过 10 秒读不到 Clash 的规则，没法确认 Claude 的规则还在（正在重试）"
+            log("规则：\(rulesReason)")
+        }
+        return
+    }
+    rulesLastRead = uptime()
     if clashMode == "global" { rulesOK = true; rulesReason = ""; wrongRuleProxy = ""; return }   // 全局模式不看规则
+    let rules = all.filter { (($0["extra"] as? [String: Any])?["disabled"] as? Bool) != true }   // 在 Clash 里被临时停用的规则不生效
     let want = cfg.expectedNode
     var resolved: [String: String] = [:]
     func final(_ p: String) -> String {
@@ -589,30 +754,44 @@ func checkRules() {
         else { wrong.append("\(h) → \(r.proxy)") }
         if wrongRuleProxy.isEmpty { wrongRuleProxy = r.proxy }
     }
-    // 2) IP 段、程序规则：每类第一条（后面重复的被遮蔽，不生效），并且必须存在
-    var seen = Set<String>()
-    for r in rules {
-        let payload = (r["payload"] as? String ?? "").lowercased()
-        let type = r["type"] as? String ?? ""
-        let proxy = r["proxy"] as? String ?? ""
-        var keys: [String] = []
-        if type.lowercased().hasPrefix("processpath") && payload.contains("claude") { keys.append("proc:" + payload) }
-        if payload.contains("160.79.104") { keys.append("ip4") }
-        if payload.contains("2607:6bc0") { keys.append("ip6") }
-        let fresh = keys.filter { !seen.contains($0) }
-        if fresh.isEmpty { continue }
-        fresh.forEach { seen.insert($0) }
-        if final(proxy) != want { wrong.append("\(type),\(payload.prefix(40)) → \(proxy)"); if wrongRuleProxy.isEmpty { wrongRuleProxy = proxy } }
+    // 2) Anthropic 的网段：同样按首条命中模拟（MATCH 之后的规则不算；只盖住一部分的不算；先命中别的节点算冲突）
+    let isWant = { (p: String) in final(p) == want }
+    for c in cfg.blockCIDRs ?? Array(coreCIDRs) {
+        guard let tg = parseCIDR(c) else { continue }
+        let r = routeCIDR(tg, rules, ok: isWant)
+        switch r.kind {
+        case .ok: continue
+        case .wrong: wrong.append("IP 段 \(c) → \(r.proxy)（\(r.rule)）")
+        case .fallback:
+            let f = final(r.proxy)
+            // 新加的网段没有规则、落到直连：防火墙会挡住，不算未就绪；落到别的节点就是出口不对
+            if !coreCIDRs.contains(c) && (f == want || f == "DIRECT" || f == "REJECT") { continue }
+            missing.append("IP 段 \(c)（落到 \(r.rule) → \(r.proxy)）")
+        }
+        if wrongRuleProxy.isEmpty { wrongRuleProxy = r.proxy }
     }
-    if !seen.contains("ip4") { missing.append("IP 段 160.79.104.0/21") }
-    if !seen.contains("ip6") { missing.append("IP 段 2607:6bc0::/32") }
-    if !seen.contains(where: { $0.hasPrefix("proc:") }) { missing.append("Claude 程序规则（PROCESS-PATH）") }
+    // 3) Claude 的程序：每个程序位置模拟一次。排在前面、把 Claude 送去别处的程序规则（PROCESS-NAME 等）算冲突；
+    //    至少要有一个程序位置被专门规则送到指定节点（没装的位置落到兜底不要紧；没装的位置命中别的规则也不管）
+    var procCovered = false
+    for prefix in cfg.claudePathPrefixes {
+        let path = sampleClaudePath(prefix)
+        let r = routeProcess(path, rules, ok: isWant)
+        if r.kind == .ok { procCovered = true }
+        else if r.kind == .wrong && claudePrefixInstalled(prefix) {
+            wrong.append("Claude 程序 \((path as NSString).lastPathComponent) → \(r.proxy)（\(r.rule)）")
+            if wrongRuleProxy.isEmpty { wrongRuleProxy = r.proxy }
+        }
+    }
+    if !procCovered { missing.append("Claude 程序规则（PROCESS-PATH）") }
     let shadowed = missing.contains { $0.contains("规则集") }
     let fix = shadowed ? "（Claude 的规则要放在 prepend 最前面，排在其他规则集之前；重新双击「1 开始安装.command」检查）"
                        : "（换了订阅、订阅链接变了、规则被删或改过？重新双击「1 开始安装.command」检查）"
-    if !missing.isEmpty { rulesOK = false; rulesReason = "Claude 的规则不全：\(missing.prefix(3).joined(separator: "；"))\(missing.count > 3 ? " 等 \(missing.count) 项" : "")\(fix)" }
-    else if !wrong.isEmpty { rulesOK = false; rulesReason = "Claude 规则没全部指向「\(want)」：\(wrong.first!)\(fix)" }
-    else { rulesOK = true; rulesReason = ""; wrongRuleProxy = "" }
+    if !wrong.isEmpty { rulesOK = false; rulesReason = "Claude 规则没全部指向「\(want)」：\(wrong.first!)\(missing.isEmpty ? "" : "；另缺 \(missing.count) 项")\(fix)" }
+    else if !missing.isEmpty { rulesOK = false; rulesReason = "Claude 的规则不全：\(missing.prefix(3).joined(separator: "；"))\(missing.count > 3 ? " 等 \(missing.count) 项" : "")\(fix)" }
+    else {
+        rulesOK = true; rulesReason = ""; wrongRuleProxy = ""
+        if let s = stripped { rulesPassed = (s, want, cfg.requiredHosts, Array(resolved.keys)) }
+    }
 }
 
 var exitSeq = 0
@@ -836,7 +1015,7 @@ func blockTargetName(_ ip: String) -> String {
     let l = ip.lowercased()
     if ip == canaryIP { return "测试地址，不是真实流量" }
     let dom = ipDomain[ip]
-    if ip.hasPrefix("160.79.10") || l.hasPrefix("2607:6bc0") {
+    if ip.hasPrefix("160.79.10") || ip.hasPrefix("153.61.") || l.hasPrefix("2607:6bc0") {
         return "Anthropic 自己的服务器，美国"
     }
     if dom?.contains("datadoghq") == true || ip.hasPrefix("34.149.") || l.hasPrefix("2600:1901") {
@@ -870,20 +1049,42 @@ func ifaceDisplay(_ i: String) -> String {
     return zh
 }
 
+/// 以用户身份运行命令（不经 shell 拼接参数）。拦截记录在用户自己的文件夹里：root 一律不直接读写那里，
+/// 免得被换成符号链接/硬链接后，骗 root 去改或读系统文件
+func asUser(_ args: [String], stdin: String? = nil) -> (Int32, String) {
+    let p = Process()
+    if getuid() == 0 {
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        p.arguments = ["-n", "-u", "#\(cfg.userUID)", "--"] + args
+    } else {
+        p.executableURL = URL(fileURLWithPath: args[0]); p.arguments = Array(args.dropFirst())
+    }
+    let out = Pipe(), inPipe = Pipe()
+    p.standardOutput = out; p.standardError = FileHandle.nullDevice
+    p.standardInput = stdin != nil ? inPipe : FileHandle.nullDevice
+    do { try p.run() } catch { return (-1, "") }
+    if let s = stdin {
+        DispatchQueue.global().async { inPipe.fileHandleForWriting.write(s.data(using: .utf8)!); try? inPipe.fileHandleForWriting.close() }
+    }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
 func writeBlockLine(_ line: String) {
     let path = blockLogPath()
-    let fm = FileManager.default
     let dir = (path as NSString).deletingLastPathComponent
-    if !fm.fileExists(atPath: dir) {            // 单独的文件夹，归用户所有
-        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        chown(dir, UInt32(cfg.userUID), 20)
+    _ = asUser(["/bin/mkdir", "-p", dir])
+    // 超过 2MB 换新文件（旧的留一份 .old）
+    if let sz = Int(asUser(["/usr/bin/stat", "-f", "%z", path]).1.trimmingCharacters(in: .whitespacesAndNewlines)), sz > 2_000_000 {
+        _ = asUser(["/bin/mv", "-f", path, path + ".old"])
     }
-    if let a = try? fm.attributesOfItem(atPath: path), let sz = a[.size] as? Int, sz > 2_000_000 {
-        try? fm.removeItem(atPath: path + ".old")
-        try? fm.moveItem(atPath: path, toPath: path + ".old")
-    }
-    if !fm.fileExists(atPath: path) {
-        let head = """
+    let exists = asUser(["/bin/test", "-e", path]).0 == 0
+    let (st, cur) = exists ? asUser(["/bin/cat", path]) : (1, "")
+    if exists && st != 0 { log("拦截记录：读不到原文件，这条没写进去（\(path)）：\(line.components(separatedBy: "\n").first ?? "")"); return }
+    var old = cur
+    if !exists {
+        old = """
         # Claude 拦截记录（由 claude-guard 写入）
         # 两种记录：
         #   已拦下（防火墙）        —— 有程序想绕开 Clash 直连 Anthropic，被防火墙拦下，没有发出去
@@ -896,11 +1097,8 @@ func writeBlockLine(_ line: String) {
         # ⚠️ 这个文件里有你的真实 IP 和所在城市。求助时不要原样公开贴出来，先把 IP 删掉。
 
         """
-        fm.createFile(atPath: path, contents: head.data(using: .utf8))
-        chown(path, UInt32(cfg.userUID), 20)
     }
     // 新记录插在说明文字下面、旧记录上面（最新的在最上面）
-    let old = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
     var lines = old.components(separatedBy: "\n")
     var headEnd = 0
     while headEnd < lines.count, lines[headEnd].hasPrefix("#") || (lines[headEnd].isEmpty && headEnd + 1 < lines.count && lines[headEnd + 1].hasPrefix("#")) { headEnd += 1 }
@@ -917,11 +1115,9 @@ func writeBlockLine(_ line: String) {
     let idx = entries.firstIndex(where: { String($0[0].prefix(19)) <= newKey }) ?? entries.count
     entries.insert(line.components(separatedBy: "\n"), at: idx)
     let out = head + "\n\n" + entries.map { $0.joined(separator: "\n") }.joined(separator: "\n\n") + "\n"
-    let tmp = path + ".tmp"
-    if (try? out.write(toFile: tmp, atomically: false, encoding: .utf8)) != nil {
-        chown(tmp, UInt32(cfg.userUID), 20)
-        _ = rename(tmp, path)
-    }
+    // 先写到同目录下的随机临时文件（mktemp，不会撞上已有文件），写完再改名替换，中途出错不会留下半个文件
+    let (ws, _) = asUser(["/bin/sh", "-c", "t=$(/usr/bin/mktemp \"$1.XXXXXX\") && /bin/cat > \"$t\" && /bin/mv -f \"$t\" \"$1\" || { /bin/rm -f \"$t\"; exit 1; }", "sh", path], stdin: out)
+    if ws != 0 { log("拦截记录：写入失败（\(path)）") }
 }
 
 let countryNames: [String: String] = ["CN": "中国", "HK": "中国香港", "TW": "中国台湾", "MO": "中国澳门", "KR": "韩国", "JP": "日本",
@@ -975,8 +1171,7 @@ enum ActualExit { case text(String); case direct(String) }   // direct(网卡) =
 
 /// Claude 此刻实际会从哪里出去（在主队列调用）
 func currentActualExit() -> ActualExit {
-    let mihomoUp = clashFailCount < 2
-    if !tunOK || !mihomoUp { return .direct(defaultIface()) }
+    if !tunOK || clashDown { return .direct(defaultIface()) }
     if clashMode == "direct" { return .direct(defaultIface()) }
     if clashMode == "global" {
         let n = resolveNode("GLOBAL")
@@ -1333,8 +1528,16 @@ var suppressedKills = 0
 var killedAt: [pid_t: Date] = [:]
 var lastStatus = ""
 /// 当前状态写进 status.txt（所有人可读），给「检查状态」用：它据此决定要不要测出口，避免用真实 IP 直连
+/// 防火墙当前状态（单独报告：防火墙没启用时 Claude 照样可以“就绪”，但只剩“关闭 Claude”这一层保护）
+func firewallState() -> String {
+    if cfg.paused ?? false { return "paused" }
+    if !(cfg.firewall ?? true) { return "disabled" }   // 配置里关掉了
+    if fwBase == -1 { return "conflict" }               // 别的软件在用 pf，为避免冲突没启用
+    if !fwActive { return "off" }                       // 还没加载上或加载失败
+    return fwStrictActive ? "strict" : "on"
+}
 func writeStatus(_ state: String, _ text: String) {
-    let line = "\(state)\t\(text)\t\(cfg.expectedNode)\t\(cfg.expectedLoc)"
+    let line = "\(state)\t\(text)\t\(cfg.expectedNode)\t\(cfg.expectedLoc)\t\(firewallState())"
     guard line != lastStatus, getuid() == 0 else { return }
     lastStatus = line
     let p = stateDir() + "/status.txt"
@@ -1368,7 +1571,7 @@ func evaluate() {
     // 保护性暂挡：复测中（唤醒/换网络），或者本地检查都对、出口只是还没测出结果
     let transient = (reason == nil && exitStaleSince != nil) || (reason != nil && tunOK && clashOK && rulesOK && !exitOK && exitPending)
     if stateHistory.last?.text != stateText || stateHistory.last?.transient != transient {
-        stateHistory.append((fwStrictActive ? switchAt : Date(), stateText, transient))
+        stateHistory.append((stateBackdate ?? (fwStrictActive ? switchAt : Date()), stateText, transient))
         if stateHistory.count > 100 { stateHistory.removeFirst(stateHistory.count - 100) }
     }
     if ready { lastKillRecordReason = "" }
@@ -1424,7 +1627,12 @@ func evaluate() {
         log("已结束 \(procs.count) 个 Claude 进程：\(names)" + (suppressedKills > 0 ? "（此前另有 \(suppressedKills) 个同类进程被结束，日志已合并）" : ""))
         lastKillNames = names; lastKillLog = nowK; suppressedKills = 0
     }
-    notify("Claude 保护", "已关闭 Claude：\(reason!)。设置有问题可重新运行安装向导检查", key: "kill")
+    // 出口国家不对时，把话说清楚：节点名对不上实际出口，多半是节点临时跳了（只改通知文字，不影响判断）
+    var killBody = "已关闭 Claude：\(reason!)。设置有问题可重新运行安装向导检查"
+    if reason!.hasPrefix("出口不对："), !badExitLoc.isEmpty {
+        killBody = "已关闭 Claude：节点「\(cfg.expectedNode)」实际出口在 \(badExitLoc)，不是 \(cfg.expectedLoc)。可能是节点临时跳了，会自动复测；一直这样就换节点"
+    }
+    notify("Claude 保护", killBody, key: "kill")
 }
 
 func reloadConfigIfChanged() {
@@ -1503,11 +1711,15 @@ if args.contains("--test-strict") {   // 自测（需要 sudo）：临时切到�
     print("1. 正常规则下，普通用户经 Clash 连 claude.ai：\(before.isEmpty ? "❌ 连不上（先确认 Clash 正常）" : "✅ \(before)")")
     _ = runCmd(pfctl, ["-a", pfAnchor, "-f", "-"], stdin: strict)
     let u = trace(true), r = trace(false)
-    // 恢复成保护程序此刻该有的规则：它判断“未就绪”时就恢复成未就绪的规则，别把它的拦截悄悄解除
-    _ = runCmd(pfctl, ["-a", pfAnchor, "-f", "-"], stdin: st == "notready" ? strict : normal)
+    // 恢复成保护程序“此刻”该有的规则（重新读它的状态，不用开始时读的）：测试这几秒里它若转成未就绪，
+    // 就恢复成未就绪的规则，别把它的拦截悄悄解除
+    let nowSF = ((try? String(contentsOfFile: stateDir() + "/status.txt", encoding: .utf8)) ?? "")
+        .trimmingCharacters(in: .newlines).components(separatedBy: "\t")
+    let stillReady = nowSF.count > 1 && nowSF[1] == "ready" && (nowSF.count < 6 || nowSF[5] == "on")
+    _ = runCmd(pfctl, ["-a", pfAnchor, "-f", "-"], stdin: stillReady ? normal : strict)
     print("2. 切到“未就绪”规则后，普通用户（如浏览器）：\(u.isEmpty ? "✅ 被挡住" : "❌ 没挡住：\(u)")")
     print("3. 同时，保护程序自己（root）测出口：\(r.isEmpty ? "❌ 也被挡了（保护程序将无法自己恢复）" : "✅ 正常：\(r)")")
-    if st == "notready" { print("4. 已恢复（保护程序现在判断“未就绪”，所以恢复成未就绪的规则，普通用户本来就连不上）") }
+    if !stillReady { print("4. 已恢复（测试期间保护程序转成了“未就绪”，所以恢复成未就绪的规则，普通用户本来就连不上）") }
     else { print("4. 已恢复正常规则：\(trace(true).isEmpty ? "❌ 普通用户仍连不上" : "✅ 普通用户又能连上")") }
     Thread.sleep(forTimeInterval: 1)   // 等保护程序把最后几个被拦的包处理完（它看到标记就不记），再删标记
     try? FileManager.default.removeItem(atPath: marker)
@@ -1610,14 +1822,19 @@ procTimer = makeTimer(.milliseconds(cfg.procIntervalMs), leeway: .milliseconds(1
     evaluate()
 }
 var lastClashTick = Date()
+var lastClashTickUp = uptime()
 var lastNetSig = ""
 var lastPathUp: Bool? = nil
 /// 睡眠唤醒或换网络后：出口可能变了。先进入“复测中”（防火墙断开 Claude 的网络，但不关 Claude），测对了马上恢复
-func markExitStale(_ why: String) {
+/// restart：睡眠唤醒时重新计 1 分钟（睡前那次复测的计时作废）；网络反复闪断时不重新计，免得上限一直往后推。
+/// since：这次变化其实从更早开始（唤醒：睡前最后一次检查之后），这段时间被挡的请求算到“复测中”
+func markExitStale(_ why: String, restart: Bool = false, since: Date? = nil) {
     log("检测到\(why)，马上复测出口（复测通过前先断开 Claude 的网络）")
-    if exitStaleSince == nil { exitStaleSince = Date(); exitStaleWhy = why }   // 网络反复闪断时不把 60 秒上限往后推
+    if exitStaleSince == nil || restart { exitStaleSince = uptime(); exitStaleWhy = why }
+    if let t = since { stateBackdate = t }
     exitFailCount = 0
     evaluate()
+    stateBackdate = nil
     checkExit(force: true)
 }
 /// 系统网络变化通知：换了 Wi-Fi/有线/热点（网关或网卡变了），或断网后重新连上（哪怕还是同一个路由器）
@@ -1637,22 +1854,24 @@ pathMonitor.pathUpdateHandler = { path in
     }
 }
 pathMonitor.start(queue: DispatchQueue(label: "claude-guard.path"))
-let clashTimer = makeTimer(.seconds(cfg.clashIntervalSec), leeway: .seconds(1)) {
+let clashTimer = makeTimer(.seconds(cfg.clashIntervalSec), leeway: .milliseconds(200)) {
     reloadConfigIfChanged()
-    if tunOK { checkClash() }
-    if tunOK && clashOK && !rulesOK { checkRules() }   // 规则没通过（或刚启动没读到）时，每 5 秒复查，改好后尽快放行
+    // 每秒查一次（换订阅后节点没了，能尽快发现）；接口卡住时隔 5 秒再试
+    if tunOK && !(clashFailCount > 0 && clashHung && uptime() - lastClashFail < 5) { checkClash() }
     // 睡眠唤醒（定时器停了很久）：马上复测出口。换网络由下面的系统网络通知触发
-    let now = Date()
-    let woke = now.timeIntervalSince(lastClashTick) > Double(cfg.clashIntervalSec) * 4 + 10
-    lastClashTick = now
-    if woke { markExitStale("睡眠唤醒") }
+    // 判断依据：墙上时间走了很久、开机时长（不含睡眠）却没怎么走。只是程序卡了一阵两者都会走，不算唤醒
+    let now = Date(), nowUp = uptime()
+    let slept = now.timeIntervalSince(lastClashTick) - (nowUp - lastClashTickUp)
+    let beforeSleep = lastClashTick
+    lastClashTick = now; lastClashTickUp = nowUp
+    if slept > 20 { markExitStale("睡眠唤醒", restart: true, since: beforeSleep.addingTimeInterval(Double(cfg.clashIntervalSec) + 0.5)) }
     // 复测：复测中或没测到（没网）每 5 秒；测到了但国家不对每 30 秒（少用错的 IP 去连 Claude）；偶尔失败过一次的每 20 秒
     let gap = (exitStaleSince != nil || (!exitOK && badExitIP.isEmpty)) ? 5.0 : !exitOK ? 30.0 : exitFailCount > 0 ? 20.0 : .infinity
     if now.timeIntervalSince(lastExitAttempt) >= gap { checkExit() }
     evaluate()
 }
-let rulesTimer = makeTimer(.seconds(cfg.rulesIntervalSec), leeway: .seconds(2)) {
-    if tunOK && clashOK { checkRules(); evaluate() }
+let rulesTimer = makeTimer(.seconds(cfg.rulesIntervalSec), leeway: .milliseconds(500)) {
+    if tunOK && clashOK && clashFailCount == 0 { checkRules(); evaluate() }   // 规则没通过时也靠它复查，改好后几秒内放行
 }
 let tunIPsTimer = makeTimer(.seconds(600), leeway: .seconds(30)) { refreshTunIPs() }
 let exitTimer = makeTimer(.seconds(cfg.exitIntervalSec), leeway: .seconds(10)) {

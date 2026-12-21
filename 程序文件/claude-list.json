@@ -70,6 +70,10 @@
     {
       "type": "IP-CIDR6",
       "cidr": "2607:6bc0::/32"
+    },
+    {
+      "type": "IP-CIDR",
+      "cidr": "153.61.0.0/16"
     }
   ],
   "testHosts": [

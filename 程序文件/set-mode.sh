@@ -14,8 +14,9 @@ case "${1:-}" in
   resume)  E='s/"paused": (true|false)/"paused": false/' ;;
   *) echo "用法: sudo bash set-mode.sh enforce|dry-run|pause|resume"; exit 1 ;;
 esac
-for C in "/Library/Application Support/ClaudeGuard/config.json" "$DIR/config.json"; do
-  [ -f "$C" ] || continue
-  T="$(sed -E "$E" "$C")" && printf '%s\n' "$T" > "$C"     # 原地写回，保留文件所有者
-done
+U="${SUDO_USER:-$(stat -f %Su /dev/console)}"
+C="/Library/Application Support/ClaudeGuard/config.json"
+[ -f "$C" ] && { T="$(sed -E "$E" "$C")" && printf '%s\n' "$T" > "$C"; }     # 原地写回，保留文件所有者和权限
+# 文件夹里那份以你的身份改（root 不往你能改的文件夹里写文件）
+[ -f "$DIR/config.json" ] && { T="$(sed -E "$E" "$DIR/config.json")" && printf '%s\n' "$T" | sudo -u "$U" tee "$DIR/config.json" >/dev/null; }
 echo "已切换为 $1，5 秒内生效。"

@@ -10,7 +10,7 @@ cget(){ python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get(sys.a
 DRY="$(cget dryRun)"; NODE="$(cget expectedNode)"; LOC="$(cget expectedLoc)"
 # 保护程序自己写的当前状态（时间、状态、说明、节点、地区）：paused / ready / notready
 SF="/Library/Application Support/ClaudeGuard/status.txt"
-[ -r "$SF" ] && IFS=$'\t' read -r S_TIME S_STATE S_TEXT S_NODE S_LOC < "$SF"
+[ -r "$SF" ] && IFS=$'\t' read -r S_TIME S_STATE S_TEXT S_NODE S_LOC S_FW < "$SF"
 [ -n "$S_NODE" ] && NODE="$S_NODE" && LOC="$S_LOC"
 PAUSED=False; [ "$S_STATE" = "paused" ] && PAUSED=True
 
@@ -32,6 +32,15 @@ elif [ "$PAUSED" = "True" ]; then info "已暂停（$S_TIME 起）"
 elif [ -z "$S_STATE" ]; then info "这个版本的保护程序不报告状态（更新后才有）"
 elif [ "$S_STATE" = "ready" ]; then ok "就绪（$S_TIME 起）"; READY=1
 else bad "未就绪（$S_TIME 起）：$S_TEXT"; fi
+case "$S_FW" in
+  on)       ok "防火墙：已启用（Clash 出问题时，直连 Anthropic 会被挡住）" ;;
+  strict)   ok "防火墙：已启用，正在挡住经 Clash 访问 Claude（等检查通过）" ;;
+  conflict) bad "防火墙：没启用（这台 Mac 上有别的软件在用 pf）。只剩“关闭 Claude”这一层保护" ;;
+  disabled) bad "防火墙：在配置里被关掉了（firewall=false）。只剩“关闭 Claude”这一层保护" ;;
+  off)      bad "防火墙：没加载上（详见 $LOG）。只剩“关闭 Claude”这一层保护" ;;
+  paused)   info "防火墙：保护已暂停，拦截规则已移除" ;;
+  "")       info "防火墙状态：这个版本的保护程序不报告（更新后才有）" ;;
+esac
 grep -E "防火墙：|已结束|出口检测" "$LOG" 2>/dev/null | tail -3 | sed 's/^/     /'
 
 echo "3. 防火墙：从真实网卡连测试地址 192.0.2.123（应立刻被拒）"
